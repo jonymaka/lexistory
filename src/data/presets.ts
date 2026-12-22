@@ -8,60 +8,12 @@ import type {
 
 export const API_PRESETS: ApiPreset[] = [
   {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    needsKey: true,
-    hint: '性价比高、英文和教学 JSON 输出稳定',
-  },
-  {
-    id: 'qwen',
-    name: '通义千问 DashScope',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
-    needsKey: true,
-    hint: '阿里云百炼 OpenAI 兼容接口',
-  },
-  {
-    id: 'siliconflow',
-    name: '硅基流动 SiliconFlow',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
-    needsKey: true,
-    hint: '聚合多种开源模型，国内直连快',
-  },
-  {
-    id: 'moonshot',
-    name: 'Kimi / Moonshot',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    needsKey: true,
-    hint: '月之暗面 OpenAI 兼容接口',
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    needsKey: true,
-    hint: '需要网络可访问 OpenAI API',
-  },
-  {
-    id: 'ollama',
-    name: 'Ollama 本地',
-    baseUrl: 'http://localhost:11434/v1',
-    defaultModel: 'qwen2.5:7b',
-    needsKey: false,
-    hint: '本地运行模型，无需 API Key',
-  },
-  {
     id: 'custom',
     name: '自定义兼容接口',
     baseUrl: '',
     defaultModel: '',
-    needsKey: true,
-    hint: '支持任意 OpenAI /chat/completions 兼容服务',
+    needsKey: false,
+    hint: '支持任意 OpenAI /chat/completions 兼容服务（云端 API 或本地 Ollama / vLLM 等，本地服务可不填 API Key）',
   },
 ]
 

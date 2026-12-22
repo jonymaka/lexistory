@@ -89,6 +89,67 @@ function llmProxyPlugin(): Plugin {
         }
       })
 
+      server.middlewares.use('/api/llm-models', async (req, res) => {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204
+          res.setHeader('Access-Control-Allow-Origin', '*')
+          res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+          res.end()
+          return
+        }
+
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'Method not allowed' })
+          return
+        }
+
+        try {
+          const { baseUrl, apiKey } = (await readJsonBody(req)) as {
+            baseUrl: string
+            apiKey?: string
+          }
+
+          if (!baseUrl || typeof baseUrl !== 'string') {
+            sendJson(res, 400, { error: 'Missing baseUrl' })
+            return
+          }
+
+          const normalizedBase = baseUrl
+            .trim()
+            .replace(/\/+$/, '')
+            .replace(/\/chat\/completions$/, '')
+          const endpoint = normalizedBase.endsWith('/models')
+            ? normalizedBase
+            : `${normalizedBase}/models`
+
+          const parsed = new URL(endpoint)
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            sendJson(res, 400, { error: 'Only http/https endpoints are supported' })
+            return
+          }
+
+          const headers: Record<string, string> = {}
+          if (apiKey && apiKey.trim()) {
+            headers['Authorization'] = `Bearer ${apiKey.trim()}`
+          }
+
+          const upstream = await fetch(endpoint, {
+            method: 'GET',
+            headers,
+          })
+
+          const text = await upstream.text()
+          res.statusCode = upstream.status
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(text)
+        } catch (err) {
+          sendJson(res, 502, {
+            error: err instanceof Error ? err.message : 'Failed to fetch models',
+          })
+        }
+      })
+
       server.middlewares.use('/api/tts', async (req, res) => {
         if (req.method !== 'POST') {
           sendJson(res, 405, { error: 'Method not allowed' })

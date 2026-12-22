@@ -69,6 +69,23 @@ body {
   border-bottom-color: #923f0d;
 }
 
+.target-word-chip[data-highlighted="false"] {
+  background: transparent;
+  border-bottom-color: transparent;
+  color: inherit;
+  padding: 0;
+  margin: 0;
+  font-weight: inherit;
+}
+
+.target-word-chip[data-highlighted="false"]:hover,
+.target-word-chip[data-highlighted="false"][data-active="true"] {
+  background: var(--amber-soft);
+  color: #923f0d;
+  border-bottom-color: var(--amber);
+  padding: 0 3px;
+}
+
 .target-word-chip[data-reading="true"] {
   background: #f59e0b;
   color: #ffffff;

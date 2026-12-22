@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  RefreshCw,
   Server,
   ShieldCheck,
   Volume2,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react'
 import type { LlmConfig, TtsConfig, TtsEngineId } from '../types'
 import { API_PRESETS, GOOGLE_VOICES, MICROSOFT_VOICES } from '../data/presets'
-import { testLlmConnection } from '../utils/llm'
+import { fetchAvailableModels, testLlmConnection } from '../utils/llm'
 import { speakEnglish, stopSpeaking } from '../utils/tts'
 
 interface SettingsModalProps {
@@ -34,6 +35,12 @@ export function SettingsModal({
   const [ttsDraft, setTtsDraft] = useState<TtsConfig>(ttsConfig)
   const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [modelsFeedback, setModelsFeedback] = useState<{
+    ok: boolean
+    message: string
+  } | null>(null)
   const [previewingTts, setPreviewingTts] = useState(false)
   const [testResult, setTestResult] = useState<{
     ok: boolean
@@ -42,26 +49,38 @@ export function SettingsModal({
 
   useEffect(() => {
     if (open) {
-      setDraft(config)
+      setDraft({ ...config, providerId: 'custom' })
       setTtsDraft(ttsConfig)
       setTestResult(null)
+      setModelsFeedback(null)
     }
   }, [open, config, ttsConfig])
 
   if (!open) return null
 
-  const activePreset = API_PRESETS.find((p) => p.id === draft.providerId)
+  const customPreset = API_PRESETS[0]
 
-  const handleSelectPreset = (presetId: string) => {
-    const preset = API_PRESETS.find((p) => p.id === presetId)
-    if (!preset) return
-    setTestResult(null)
-    setDraft((prev) => ({
-      ...prev,
-      providerId: preset.id,
-      baseUrl: preset.id === 'custom' ? prev.baseUrl : preset.baseUrl,
-      model: preset.id === 'custom' ? prev.model : preset.defaultModel,
-    }))
+  const handleFetchModels = async () => {
+    setFetchingModels(true)
+    setModelsFeedback(null)
+    try {
+      const models = await fetchAvailableModels(draft)
+      setAvailableModels(models)
+      if (!draft.model.trim() && models[0]) {
+        setDraft((prev) => ({ ...prev, model: models[0] }))
+      }
+      setModelsFeedback({
+        ok: true,
+        message: `已获取 ${models.length} 个模型，可在下方下拉框选择`,
+      })
+    } catch (err) {
+      setModelsFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : '获取模型列表失败',
+      })
+    } finally {
+      setFetchingModels(false)
+    }
   }
 
   const handleSelectTtsEngine = (engine: TtsEngineId) => {
@@ -150,35 +169,14 @@ export function SettingsModal({
         </div>
 
         <div className="max-h-[75vh] overflow-y-auto px-6 py-5 space-y-5">
-          {/* Provider presets */}
-          <div>
-            <label className="block text-xs font-semibold text-[var(--ink-soft)] mb-2">
-              快速选择大模型服务商预设
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {API_PRESETS.map((preset) => {
-                const selected = draft.providerId === preset.id
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(preset.id)}
-                    className={`rounded-xl border px-3 py-2 text-left text-xs font-medium transition-all cursor-pointer ${
-                      selected
-                        ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)] shadow-xs'
-                        : 'border-[var(--line)] bg-white/70 text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
-                    }`}
-                  >
-                    {preset.name}
-                  </button>
-                )
-              })}
+          {/* Single Custom Interface */}
+          <div className="rounded-xl border border-[var(--forest)]/30 bg-[var(--forest-soft)]/60 px-3.5 py-2.5">
+            <div className="text-xs font-semibold text-[var(--forest)]">
+              {customPreset.name}
             </div>
-            {activePreset?.hint && (
-              <p className="mt-2 text-xs text-[var(--ink-muted)]">
-                提示：{activePreset.hint}
-              </p>
-            )}
+            <p className="mt-1 text-[11px] text-[var(--ink-soft)] leading-relaxed m-0">
+              {customPreset.hint}
+            </p>
           </div>
 
           {/* Base URL */}
@@ -199,9 +197,7 @@ export function SettingsModal({
           <div>
             <label className="block text-xs font-semibold text-[var(--ink-soft)] mb-1.5">
               API Key{' '}
-              {activePreset && !activePreset.needsKey && (
-                <span className="font-normal text-[var(--ink-muted)]">（本地服务可留空）</span>
-              )}
+              <span className="font-normal text-[var(--ink-muted)]">（本地服务可留空）</span>
             </label>
             <div className="relative">
               <input
@@ -224,17 +220,58 @@ export function SettingsModal({
 
           {/* Model & Temperature */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-[var(--ink-soft)] mb-1.5">
-                模型名称 (Model)
-              </label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[var(--ink-soft)]">
+                  模型名称 (Model)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleFetchModels()}
+                  disabled={fetchingModels || !draft.baseUrl.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--forest)] hover:bg-[var(--forest-soft)] hover:border-[var(--forest)]/40 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {fetchingModels ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  {fetchingModels ? '获取中...' : '获取模型'}
+                </button>
+              </div>
               <input
                 type="text"
                 value={draft.model}
                 onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                placeholder="deepseek-chat"
+                placeholder="输入模型名或点击「获取模型」选择"
                 className="w-full rounded-xl border border-[var(--line)] bg-white px-3.5 py-2.5 text-sm font-mono text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15"
               />
+              {availableModels.length > 0 && (
+                <select
+                  value={availableModels.includes(draft.model) ? draft.model : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setDraft({ ...draft, model: e.target.value })
+                  }}
+                  className="w-full rounded-xl border border-[var(--forest)]/30 bg-[var(--forest-soft)]/50 px-3 py-2 text-xs font-mono text-[var(--ink)] outline-none focus:border-[var(--forest)] cursor-pointer"
+                  aria-label="选择获取到的模型"
+                >
+                  <option value="">-- 从 {availableModels.length} 个可用模型中选择 --</option>
+                  {availableModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {modelsFeedback && (
+                <p
+                  className={`text-[11px] m-0 ${
+                    modelsFeedback.ok ? 'text-[var(--forest)]' : 'text-[var(--danger)]'
+                  }`}
+                >
+                  {modelsFeedback.message}
+                </p>
+              )}
             </div>
 
             <div>

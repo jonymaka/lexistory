@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownRight,
   BookOpenText,
+  Highlighter,
   History,
   Languages,
   Loader2,
@@ -33,7 +34,7 @@ import type {
   TtsConfig,
   WordEntry,
 } from './types'
-import { API_PRESETS, GENRES, GRADE_STAGES, LENGTHS } from './data/presets'
+import { GENRES, GRADE_STAGES, LENGTHS } from './data/presets'
 import {
   checkWordCoverage,
   parseWordInput,
@@ -102,7 +103,8 @@ export function App() {
   )
   const [composerMobileOpen, setComposerMobileOpen] = useState(false)
   const hoverCloseTimerRef = useRef<number | null>(null)
-  const [showTranslation, setShowTranslation] = useState(true)
+  const [showTranslation, setShowTranslation] = useState(false)
+  const [showHighlights, setShowHighlights] = useState(true)
   const [selectedEntry, setSelectedEntry] = useState<WordEntry | null>(null)
 
   const [generating, setGenerating] = useState(false)
@@ -216,6 +218,19 @@ export function App() {
   }
 
   const showDesktopComposer = Boolean(lesson && (composerPinned || composerHovered))
+  const showWordCard = Boolean(lesson && viewMode === 'read' && selectedEntry)
+
+  const handleOpenWordCard = (entry: WordEntry) => {
+    setSelectedEntry(entry)
+    // Auto-hide unpinned left hover panel when inspecting a word card.
+    // On narrower laptops, also unpin so the center reading column stays spacious.
+    if (!composerPinned) {
+      setComposerHovered(false)
+    } else if (typeof window !== 'undefined' && window.innerWidth < 1360) {
+      setComposerPinned(false)
+      setComposerHovered(false)
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -239,10 +254,7 @@ export function App() {
 
   const parsedWords = useMemo(() => parseWordInput(wordText), [wordText])
 
-  const activePreset = API_PRESETS.find((p) => p.id === llmConfig.providerId)
-  const isApiReady =
-    Boolean(llmConfig.baseUrl.trim() && llmConfig.model.trim()) &&
-    (activePreset ? !activePreset.needsKey || Boolean(llmConfig.apiKey.trim()) : true)
+  const isApiReady = Boolean(llmConfig.baseUrl.trim() && llmConfig.model.trim())
 
   const coverage = useMemo(
     () =>
@@ -312,6 +324,7 @@ export function App() {
       })
       setLesson(nextLesson)
       setViewMode('read')
+      setShowTranslation(false)
       setHistory((prev) => [nextLesson, ...prev.filter((i) => i.id !== nextLesson.id)])
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '生成失败，请检查 API 配置后重试。')
@@ -461,11 +474,11 @@ export function App() {
   const canMakeEasier = lesson ? lesson.gradeStage !== 'primary-low' : false
 
   const renderComposerForm = (compact = false) => (
-    <div className={compact ? 'space-y-4' : 'space-y-5'}>
+    <div className={compact ? 'space-y-3' : 'space-y-5'}>
       {/* Words */}
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <label className={`${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)]`}>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="text-[15px] font-bold text-[var(--ink)]">
             输入要学的英文单词
           </label>
           <div className="flex items-center gap-2">
@@ -473,13 +486,13 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setWordText('')}
-                className="text-xs text-[var(--ink-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+                className="text-[13px] text-[var(--ink-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
               >
                 清空
               </button>
             )}
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-mono font-semibold ${
+              className={`rounded-full px-2.5 py-0.5 text-[13px] font-mono font-semibold ${
                 parsedWords.length > 12
                   ? 'bg-[var(--amber-soft)] text-[#923f0d]'
                   : 'bg-[var(--forest-soft)] text-[var(--forest)]'
@@ -491,7 +504,7 @@ export function App() {
         </div>
 
         <textarea
-          rows={compact ? 3 : 4}
+          rows={compact ? 3 : 6}
           value={wordText}
           onChange={(e) => setWordText(e.target.value)}
           onKeyDown={(e) => {
@@ -500,18 +513,18 @@ export function App() {
               void runGenerate()
             }
           }}
-          placeholder="例如：morning, curious, umbrella, smile&#10;支持空格、逗号、换行分隔"
-          className={`w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-paper)] px-3.5 py-2.5 font-mono leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:bg-white focus:ring-4 focus:ring-[var(--forest)]/10 resize-y ${
-            compact ? 'text-sm' : 'text-base rounded-2xl px-4 py-3'
+          placeholder="例如：morning, curious, look forward to, umbrella&#10;支持逗号、分号、换行分隔（保留短语内空格）"
+          className={`w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-paper)] px-3.5 font-mono leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:bg-white focus:ring-4 focus:ring-[var(--forest)]/10 resize-y ${
+            compact ? 'text-[16px] py-2' : 'text-base rounded-2xl px-4 py-3'
           }`}
         />
 
         {parsedWords.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
             {parsedWords.map((w) => (
               <span
                 key={w.toLowerCase()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber-border)] px-2 py-0.5 text-[11px] font-mono font-medium text-[#923f0d]"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber-border)] px-2.5 py-0.5 text-[13px] font-mono font-medium text-[#923f0d]"
               >
                 {w}
                 <button
@@ -520,7 +533,7 @@ export function App() {
                   className="text-[#923f0d]/60 hover:text-[var(--danger)] cursor-pointer"
                   aria-label={`移除 ${w}`}
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </span>
             ))}
@@ -528,7 +541,7 @@ export function App() {
         )}
 
         {parsedWords.length > 12 && (
-          <div className="mt-2 flex items-start gap-1.5 rounded-xl bg-[var(--amber-soft)] px-3 py-2 text-xs text-[#923f0d]">
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-xl bg-[var(--amber-soft)] px-3 py-1.5 text-[13px] text-[#923f0d]">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <span>单词超过 12 个，建议每篇控制在 6–10 个词，故事更自然好读。</span>
           </div>
@@ -537,10 +550,10 @@ export function App() {
 
       {/* Grade Stage */}
       <div>
-        <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+        <label className="block text-[15px] font-bold text-[var(--ink)] mb-1.5">
           选择学段
         </label>
-        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {GRADE_STAGES.map((stage) => {
             const active = gradeStage === stage.id
             return (
@@ -548,14 +561,16 @@ export function App() {
                 key={stage.id}
                 type="button"
                 onClick={() => setGradeStage(stage.id)}
-                className={`rounded-xl border px-3 py-2 text-left transition-all cursor-pointer ${
+                className={`rounded-xl border text-left transition-all cursor-pointer ${
+                  compact ? 'px-2.5 py-1.5 flex items-baseline justify-between gap-1' : 'px-3 py-2.5'
+                } ${
                   active
                     ? 'border-[var(--forest)] bg-[var(--forest)] text-white shadow-sm'
                     : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
                 }`}
               >
-                <div className="text-xs font-bold whitespace-nowrap">{stage.label}</div>
-                <div className={`text-[11px] mt-0.5 ${active ? 'text-white/80' : 'text-[var(--ink-muted)]'}`}>
+                <div className="text-[15px] font-bold whitespace-nowrap">{stage.label}</div>
+                <div className={`text-xs whitespace-nowrap ${compact ? '' : 'mt-0.5'} ${active ? 'text-white/85' : 'text-[var(--ink-muted)]'}`}>
                   {stage.cefr}
                 </div>
               </button>
@@ -565,9 +580,9 @@ export function App() {
       </div>
 
       {/* Genre & Length */}
-      <div className={compact ? 'space-y-4' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
+      <div className={compact ? 'space-y-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
         <div>
-          <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+          <label className="block text-[15px] font-bold text-[var(--ink)] mb-1.5">
             体裁
           </label>
           <div className="flex flex-wrap gap-1.5">
@@ -578,7 +593,7 @@ export function App() {
                   key={g.id}
                   type="button"
                   onClick={() => setGenre(g.id)}
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-lg border px-2.5 py-1 text-[14.5px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     active
                       ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)] font-semibold'
                       : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
@@ -592,7 +607,7 @@ export function App() {
         </div>
 
         <div>
-          <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+          <label className="block text-[15px] font-bold text-[var(--ink)] mb-1.5">
             篇幅
           </label>
           <div className="grid grid-cols-3 gap-1.5">
@@ -603,14 +618,14 @@ export function App() {
                   key={l.id}
                   type="button"
                   onClick={() => setLength(l.id)}
-                  className={`rounded-lg border py-1.5 px-1.5 text-center transition-colors cursor-pointer ${
+                  className={`rounded-lg border py-1.5 px-1 text-center transition-colors cursor-pointer ${
                     active
                       ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)]'
                       : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
                   }`}
                 >
-                  <div className="text-xs font-semibold whitespace-nowrap">{l.label}</div>
-                  <div className="text-[10px] opacity-75 whitespace-nowrap">{l.range}</div>
+                  <div className="text-[14.5px] font-semibold whitespace-nowrap">{l.label}</div>
+                  <div className="text-xs opacity-80 whitespace-nowrap">{l.range}</div>
                 </button>
               )
             })}
@@ -620,7 +635,7 @@ export function App() {
 
       {/* Optional Topic */}
       <div>
-        <label className="block text-xs font-semibold text-[var(--ink-soft)] mb-1.5">
+        <label className="block text-[15px] font-semibold text-[var(--ink-soft)] mb-1">
           场景提示（可选）
         </label>
         <input
@@ -628,12 +643,14 @@ export function App() {
           value={topicHint}
           onChange={(e) => setTopicHint(e.target.value)}
           placeholder="如：露营、校园运动会、厨房做饭..."
-          className="h-10 w-full rounded-xl border border-[var(--line)] bg-white px-3.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15"
+          className={`w-full rounded-xl border border-[var(--line)] bg-white px-3.5 text-[16px] text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15 ${
+            compact ? 'h-10' : 'h-11'
+          }`}
         />
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
+        <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2 text-[14px] text-[var(--danger)]">
           {errorMsg}
         </div>
       )}
@@ -642,7 +659,7 @@ export function App() {
         type="button"
         onClick={() => void runGenerate()}
         disabled={generating}
-        className={`${compact ? 'h-11 text-sm rounded-xl' : 'h-12 text-base rounded-2xl'} w-full inline-flex items-center justify-center gap-2 bg-[var(--forest)] px-5 font-semibold text-white shadow-sm hover:bg-[var(--forest-hover)] disabled:opacity-60 transition-all cursor-pointer`}
+        className={`${compact ? 'h-11 text-[16px] rounded-xl' : 'h-12 text-base rounded-2xl'} w-full inline-flex items-center justify-center gap-2 bg-[var(--forest)] px-5 font-bold text-white shadow-sm hover:bg-[var(--forest-hover)] disabled:opacity-60 transition-all cursor-pointer`}
       >
         {generating ? (
           <>
@@ -738,19 +755,35 @@ export function App() {
             {lesson && !generating && (
               <>
                 {viewMode === 'read' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowTranslation((v) => !v)}
-                    className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                      showTranslation
-                        ? 'border-[var(--forest)]/30 bg-[var(--forest-soft)] text-[var(--forest)]'
-                        : 'border-transparent text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
-                    }`}
-                    title="显示/隐藏译文"
-                  >
-                    <Languages className="h-4 w-4" />
-                    <span className="hidden md:inline">译文</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowHighlights((v) => !v)}
+                      className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                        showHighlights
+                          ? 'border-[var(--amber-border)] bg-[var(--amber-soft)] text-[#923f0d]'
+                          : 'border-transparent text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
+                      }`}
+                      title={showHighlights ? '隐藏高亮词底纹与下划线' : '显示高亮词底纹与下划线'}
+                    >
+                      <Highlighter className="h-4 w-4" />
+                      <span className="hidden md:inline">高亮</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTranslation((v) => !v)}
+                      className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                        showTranslation
+                          ? 'border-[var(--forest)]/30 bg-[var(--forest-soft)] text-[var(--forest)]'
+                          : 'border-transparent text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
+                      }`}
+                      title="显示/隐藏译文"
+                    >
+                      <Languages className="h-4 w-4" />
+                      <span className="hidden md:inline">译文</span>
+                    </button>
+                  </>
                 )}
 
                 {isSpeechSupported() && (
@@ -866,7 +899,11 @@ export function App() {
       {/* Main Stage */}
       <main
         className={`mx-auto w-full flex-1 px-4 sm:px-6 py-8 sm:py-12 transition-all ${
-          showDesktopComposer ? 'max-w-[1460px]' : 'max-w-6xl'
+          showDesktopComposer && showWordCard
+            ? 'max-w-[1620px]'
+            : showDesktopComposer || showWordCard
+              ? 'max-w-[1380px]'
+              : 'max-w-6xl'
         }`}
       >
         {generating ? (
@@ -919,16 +956,16 @@ export function App() {
           </div>
         ) : (
           /* Screen 2: Pure, Distraction-Free Full-Focus Reader (with non-overlapping left panel) */
-          <div className="flex flex-col lg:flex-row gap-7 items-start">
+          <div className="flex flex-col lg:flex-row gap-5 xl:gap-7 items-start">
             {/* Desktop non-overlapping left composer panel (hover-reveal or pinned) */}
             {showDesktopComposer && (
               <aside
                 onMouseEnter={openHoverComposer}
                 onMouseLeave={scheduleCloseHoverComposer}
-                className="hidden lg:block w-[336px] shrink-0 paper-sheet rounded-2xl p-5 lg:sticky lg:top-20 max-h-[calc(100vh-100px)] overflow-y-auto no-print animate-slide-in-left"
+                className="hidden lg:block w-[348px] xl:w-[368px] shrink-0 paper-sheet rounded-2xl px-4 py-4 lg:sticky lg:top-[68px] max-h-[calc(100vh-80px)] overflow-y-auto no-print animate-slide-in-left"
               >
-                <div className="flex items-center justify-between pb-3 mb-4 border-b border-[var(--line)]">
-                  <span className="text-xs font-bold tracking-wide text-[var(--ink)]">
+                <div className="flex items-center justify-between pb-2.5 mb-3 border-b border-[var(--line)]">
+                  <span className="text-[16px] font-bold tracking-wide text-[var(--ink)]">
                     换词 / 重新生成
                   </span>
                   <div className="flex items-center gap-1">
@@ -941,7 +978,7 @@ export function App() {
                           return next
                         })
                       }}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                         composerPinned
                           ? 'bg-[var(--forest-soft)] text-[var(--forest)]'
                           : 'text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
@@ -977,11 +1014,7 @@ export function App() {
             )}
 
             <article
-              className={`w-full min-w-0 max-w-[740px] print-article ${
-                showDesktopComposer || (selectedEntry && viewMode === 'read')
-                  ? 'mx-auto'
-                  : 'mx-auto'
-              }`}
+              className="flex-1 w-full min-w-0 max-w-[740px] mx-auto print-article"
             >
               {/* Print-only student header */}
               <div className="print-only mb-6 border-b border-neutral-300 pb-3 text-xs text-neutral-700">
@@ -1055,6 +1088,45 @@ export function App() {
                             if (tok.type === 'space') {
                               return <span key={sIdx}>{tok.value}</span>
                             }
+                            if (tok.type === 'phrase' && tok.entry && tok.tokens) {
+                              const isActive =
+                                selectedEntry?.word.toLowerCase() ===
+                                tok.entry.word.toLowerCase()
+                              const isPhraseReading = tok.tokens.some(
+                                (sub) =>
+                                  sub.type === 'word' &&
+                                  activeReadingWord?.paragraphIndex === idx &&
+                                  activeReadingWord?.localWordIndex === sub.wordIndex,
+                              )
+                              return (
+                                <button
+                                  key={sIdx}
+                                  type="button"
+                                  data-active={isActive}
+                                  data-highlighted={showHighlights}
+                                  data-reading={isPhraseReading}
+                                  onClick={() => handleOpenWordCard(tok.entry!)}
+                                  className="target-word-chip font-editorial inline align-baseline font-medium"
+                                >
+                                  {tok.tokens.map((sub, subIdx) => {
+                                    if (sub.type === 'space') {
+                                      return <span key={subIdx}>{sub.value}</span>
+                                    }
+                                    const isSubReading =
+                                      activeReadingWord?.paragraphIndex === idx &&
+                                      activeReadingWord?.localWordIndex === sub.wordIndex
+                                    return (
+                                      <span
+                                        key={subIdx}
+                                        className={isSubReading ? 'underline decoration-2 underline-offset-4' : ''}
+                                      >
+                                        {sub.value}
+                                      </span>
+                                    )
+                                  })}
+                                </button>
+                              )
+                            }
                             const isReadingNow =
                               activeReadingWord?.paragraphIndex === idx &&
                               activeReadingWord?.localWordIndex === tok.wordIndex
@@ -1067,8 +1139,9 @@ export function App() {
                                   key={sIdx}
                                   type="button"
                                   data-active={isActive}
+                                  data-highlighted={showHighlights}
                                   data-reading={isReadingNow}
-                                  onClick={() => setSelectedEntry(tok.entry!)}
+                                  onClick={() => handleOpenWordCard(tok.entry!)}
                                   className="target-word-chip font-editorial inline align-baseline font-medium"
                                 >
                                   {tok.value}
@@ -1273,6 +1346,7 @@ export function App() {
           handleStopReadAloud()
           setLesson(item)
           setViewMode('read')
+          setShowTranslation(false)
           setSelectedEntry(null)
         }}
         onDeleteLesson={(id) =>

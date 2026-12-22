@@ -12,10 +12,10 @@ import type {
 import { GENRES, GRADE_STAGES, LENGTHS } from '../data/presets'
 
 export const DEFAULT_LLM_CONFIG: LlmConfig = {
-  providerId: 'deepseek',
-  baseUrl: 'https://api.deepseek.com/v1',
+  providerId: 'custom',
+  baseUrl: '',
   apiKey: '',
-  model: 'deepseek-chat',
+  model: '',
   temperature: 0.7,
   transport: 'proxy',
 }
@@ -31,16 +31,16 @@ interface GenerateLessonParams {
 
 function buildSystemPrompt(): string {
   return `You are an experienced ESL/EFL textbook writer and English teacher for Chinese students.
-Your job is to weave a list of target English words into a SHORT, NATURAL, MEMORABLE English lesson text tailored strictly to the student's grade level.
+Your job is to weave a list of target English words AND phrases (fixed collocations, e.g. "in front of", "look forward to") into a SHORT, NATURAL, MEMORABLE English lesson text tailored strictly to the student's grade level.
 
 Rules:
-1. You MUST include EVERY target word naturally inside the English paragraphs (you may use natural grammatical inflections such as plural or past tense if needed, and record the exact form used in "usedForm").
+1. You MUST include EVERY target word AND EVERY multi-word phrase naturally inside the English paragraphs. For multi-word phrases, keep all words of the phrase together in the exact same order (only conjugate a main verb if grammatically required, and record the exact phrase used in "usedForm"). For single words, you may use natural grammatical inflections such as plural or past tense if needed.
 2. Keep background vocabulary strictly within or below the target grade level so students can understand the text smoothly.
 3. Make the text lively, logical, and genuinely enjoyable to read—never write forced, nonsensical sentences just to cram words in.
 4. Provide accurate, natural Chinese translations for each paragraph and for the title.
-5. For each target word, provide:
-   - IPA phonetic notation ("phonetic")
-   - part of speech ("pos")
+5. For each target word or phrase, provide:
+   - IPA phonetic notation ("phonetic", or leave empty for long phrases if unnecessary)
+   - part of speech ("pos", use "phr." for multi-word phrases)
    - its meaning in THIS context in concise Chinese ("meaningZh")
    - 2 to 3 common phrases or collocations ("collocations"), each with "en" and "zh"
    - EXACTLY 3 simple, natural example sentences matching the student's grade level ("examples"), each with "en" and "zh"
@@ -64,7 +64,7 @@ function buildUserPrompt({
 - Genre: ${genreInfo.enLabel} (${genreInfo.label}) — ${genreInfo.promptHint}
 - Target Length: ${lenInfo.minWords}-${lenInfo.maxWords} English words total across 2 to 4 short paragraphs.
 ${topicHint?.trim() ? `- Preferred Topic / Scene: ${topicHint.trim()}` : '- Topic: Choose a vivid, student-friendly everyday topic.'}
-- Target Words (MUST ALL appear in the passage): ${words.join(', ')}
+- Target Words & Phrases (EVERY single item below MUST appear intact in the passage and have a matching entry in "wordEntries"): ${words.map((w) => (w.includes(' ') ? `"${w}"` : w)).join(', ')}
 
 Return a single JSON object matching this exact schema:
 {
@@ -191,6 +191,79 @@ function extractJsonObject(raw: string): Record<string, unknown> {
     }
     throw new Error('模型返回的内容无法解析为 JSON，请重试或切换更稳定的模型')
   }
+}
+
+export async function fetchAvailableModels(config: LlmConfig): Promise<string[]> {
+  const baseUrl = config.baseUrl.trim().replace(/\/+$/, '')
+  if (!baseUrl) {
+    throw new Error('请先填写 Base URL，再获取模型列表')
+  }
+
+  let response: Response
+  if (config.transport === 'proxy') {
+    response = await fetch('/api/llm-models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl,
+        apiKey: config.apiKey,
+      }),
+    })
+  } else {
+    const normalized = baseUrl.endsWith('/chat/completions')
+      ? baseUrl.slice(0, -'/chat/completions'.length)
+      : baseUrl
+    const endpoint = normalized.endsWith('/models') ? normalized : `${normalized}/models`
+    const headers: Record<string, string> = {}
+    if (config.apiKey.trim()) {
+      headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
+    }
+    response = await fetch(endpoint, { method: 'GET', headers })
+  }
+
+  const text = await response.text()
+  let data: Record<string, unknown> = {}
+  try {
+    data = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    if (!response.ok) {
+      throw new Error(`获取模型失败 (${response.status}): ${text.slice(0, 160)}`)
+    }
+    throw new Error('接口返回的模型列表不是有效的 JSON')
+  }
+
+  if (!response.ok) {
+    const errObj = data.error as { message?: string } | string | undefined
+    const message =
+      typeof errObj === 'string'
+        ? errObj
+        : errObj?.message || `HTTP ${response.status}`
+    throw new Error(`获取模型失败：${message}`)
+  }
+
+  const list = Array.isArray(data.data)
+    ? data.data
+    : Array.isArray(data.models)
+      ? data.models
+      : []
+
+  const ids = list
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item === 'object') {
+        const obj = item as { id?: unknown; name?: unknown }
+        if (typeof obj.id === 'string') return obj.id.trim()
+        if (typeof obj.name === 'string') return obj.name.trim()
+      }
+      return ''
+    })
+    .filter(Boolean)
+
+  const unique = Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b))
+  if (!unique.length) {
+    throw new Error('接口未返回任何可用模型，请检查地址或权限')
+  }
+  return unique
 }
 
 export async function testLlmConnection(

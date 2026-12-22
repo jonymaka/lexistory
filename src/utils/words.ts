@@ -1,14 +1,19 @@
 import type { WordEntry } from '../types'
 
 /**
- * Parse raw student word input separated by spaces, commas, Chinese commas,
- * semicolons, or newlines. Deduplicates case-insensitively while preserving order.
+ * Parse raw student word/phrase input separated by commas, Chinese commas,
+ * semicolons, tabs, or newlines. Preserves spaces inside phrases and
+ * deduplicates case-insensitively while preserving order.
  */
 export function parseWordInput(raw: string): string[] {
   const parts = raw
-    .split(/[\n,，;；\t]+|\s{2,}/g)
-    .flatMap((chunk) => chunk.trim().split(/\s+/))
-    .map((w) => w.replace(/^[^a-zA-Z0-9'-]+|[^a-zA-Z0-9'-]+$/g, '').trim())
+    .split(/[\n,，;；\t]+/g)
+    .map((w) =>
+      w
+        .replace(/\s+/g, ' ')
+        .replace(/^[^a-zA-Z0-9'-]+|[^a-zA-Z0-9'-]+$/g, '')
+        .trim(),
+    )
     .filter((w) => w.length > 0 && /[a-zA-Z]/.test(w))
 
   const seen = new Set<string>()
@@ -89,55 +94,143 @@ export function tokenizeParagraph(text: string, entries: WordEntry[]): TextSegme
 export interface ReadingWordToken {
   type: 'space' | 'word'
   value: string
-  /** 0-based index among non-whitespace tokens in this paragraph (matches Kokoro / Edge timings) */
+  /** 0-based index among non-whitespace tokens in this paragraph (matches Microsoft Edge timings) */
   wordIndex?: number
   entry?: WordEntry
 }
 
+export interface ReadingSegment {
+  type: 'space' | 'word' | 'phrase'
+  value?: string
+  wordIndex?: number
+  entry?: WordEntry
+  tokens?: Array<{ type: 'space' | 'word'; value: string; wordIndex?: number }>
+}
+
+function normalizeTokenText(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .replace(/^[^\p{L}\p{N}'’-]+|[^\p{L}\p{N}'’-]+$/gu, '')
+    .toLowerCase()
+}
+
 /**
  * Splits a paragraph into exact whitespace-separated word tokens aligned 1:1 with
- * Kokoro / Microsoft Edge word timestamp indices, while annotating tokens that
- * match target `WordEntry` items.
+ * Microsoft Edge word timestamp indices, while matching both single target words
+ * AND multi-word target phrases (longest match first) as single clickable chips.
  */
 export function tokenizeParagraphForReading(
   text: string,
   entries: WordEntry[],
-): ReadingWordToken[] {
-  const formToEntry = new Map<string, WordEntry>()
-  for (const entry of entries) {
-    if (entry.usedForm?.trim()) {
-      formToEntry.set(entry.usedForm.trim().toLowerCase(), entry)
-    }
-    if (entry.word?.trim()) {
-      formToEntry.set(entry.word.trim().toLowerCase(), entry)
-    }
-  }
-
-  const tokens: ReadingWordToken[] = []
+): ReadingSegment[] {
   const parts = text.split(/(\s+)/)
-  let wordIndex = 0
+  const rawTokens: Array<{ type: 'space' | 'word'; value: string; wordIndex?: number; norm?: string }> = []
+  let nextWordIndex = 0
 
   for (const part of parts) {
     if (!part) continue
     if (/^\s+$/.test(part)) {
-      tokens.push({ type: 'space', value: part })
+      rawTokens.push({ type: 'space', value: part })
       continue
     }
-    const normalized = part
-      .normalize('NFKC')
-      .replace(/^[^\p{L}\p{N}'’-]+|[^\p{L}\p{N}'’-]+$/gu, '')
-      .toLowerCase()
-    const entry = normalized ? formToEntry.get(normalized) : undefined
-    tokens.push({
+    rawTokens.push({
       type: 'word',
       value: part,
-      wordIndex,
-      entry,
+      wordIndex: nextWordIndex,
+      norm: normalizeTokenText(part),
     })
-    wordIndex += 1
+    nextWordIndex += 1
   }
 
-  return tokens
+  // Build candidate list for both multi-word phrases and single words, sorted longest first
+  const candidates: Array<{ words: string[]; entry: WordEntry }> = []
+  const seenKeys = new Set<string>()
+
+  for (const entry of entries) {
+    const forms = [entry.usedForm, entry.word]
+    for (const form of forms) {
+      const cleaned = form?.trim()
+      if (!cleaned) continue
+      const words = cleaned
+        .split(/\s+/)
+        .map(normalizeTokenText)
+        .filter(Boolean)
+      if (!words.length) continue
+      const key = words.join(' ')
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        candidates.push({ words, entry })
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.words.length - a.words.length)
+
+  // Map word-only positions for fast multi-word phrase matching
+  const wordTokenPositions: number[] = []
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    if (rawTokens[i].type === 'word') wordTokenPositions.push(i)
+  }
+
+  const segments: ReadingSegment[] = []
+  let wCursor = 0
+  let rawCursor = 0
+
+  while (rawCursor < rawTokens.length) {
+    const tok = rawTokens[rawCursor]
+    if (tok.type === 'space') {
+      segments.push({ type: 'space', value: tok.value })
+      rawCursor += 1
+      continue
+    }
+
+    // Try matching the longest candidate starting at wCursor
+    let matched: { words: string[]; entry: WordEntry } | null = null
+    for (const cand of candidates) {
+      if (wCursor + cand.words.length > wordTokenPositions.length) continue
+      let ok = true
+      for (let k = 0; k < cand.words.length; k += 1) {
+        const pos = wordTokenPositions[wCursor + k]
+        if (rawTokens[pos].norm !== cand.words[k]) {
+          ok = false
+          break
+        }
+      }
+      if (ok) {
+        matched = cand
+        break
+      }
+    }
+
+    if (matched && matched.words.length > 1) {
+      const startRaw = wordTokenPositions[wCursor]
+      const endRaw = wordTokenPositions[wCursor + matched.words.length - 1]
+      const slice = rawTokens.slice(startRaw, endRaw + 1).map((t) => ({
+        type: t.type,
+        value: t.value,
+        wordIndex: t.wordIndex,
+      }))
+      segments.push({
+        type: 'phrase',
+        entry: matched.entry,
+        tokens: slice,
+      })
+      wCursor += matched.words.length
+      rawCursor = endRaw + 1
+      continue
+    }
+
+    segments.push({
+      type: 'word',
+      value: tok.value,
+      wordIndex: tok.wordIndex,
+      entry: matched?.entry,
+    })
+    wCursor += 1
+    rawCursor += 1
+  }
+
+  return segments
 }
 
 export function countEnglishWords(paragraphs: { en: string }[]): number {
