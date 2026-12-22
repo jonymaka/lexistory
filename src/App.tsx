@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDownRight,
   BookOpenText,
-  CheckCircle2,
   History,
   Languages,
   Loader2,
-  Maximize2,
-  PanelLeftOpen,
+  Pause,
   PenLine,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
   Printer,
   RefreshCw,
   Settings,
@@ -20,11 +22,13 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  AudioPlaybackSource,
   GeneratedLesson,
   GenreId,
   GradeStageId,
   LengthId,
   LlmConfig,
+  SpeechRate,
   StarredWord,
   TtsConfig,
   WordEntry,
@@ -32,17 +36,18 @@ import type {
 import { API_PRESETS, GENRES, GRADE_STAGES, LENGTHS } from './data/presets'
 import {
   checkWordCoverage,
-  countEnglishWords,
   parseWordInput,
-  tokenizeParagraph,
+  tokenizeParagraphForReading,
 } from './utils/words'
 import { DEFAULT_LLM_CONFIG, generateLessonWithLlm } from './utils/llm'
 import {
   DEFAULT_TTS_CONFIG,
+  SPEECH_RATES,
   isSpeechSupported,
   setTtsConfig as applyTtsConfig,
   speakEnglish,
   stopSpeaking,
+  ttsService,
 } from './utils/tts'
 import { SettingsModal } from './components/SettingsModal'
 import { WordCardPanel } from './components/WordCardPanel'
@@ -54,6 +59,7 @@ const STORAGE_KEYS = {
   tts: 'lexistory_tts_config_v1',
   history: 'lexistory_history_v1',
   starred: 'lexistory_starred_v1',
+  composerPinned: 'lexistory_composer_pinned_v1',
 }
 
 function loadStorage<T>(key: string, fallback: T): T {
@@ -90,7 +96,12 @@ export function App() {
 
   const [lesson, setLesson] = useState<GeneratedLesson | null>(null)
   const [viewMode, setViewMode] = useState<'read' | 'cloze'>('read')
-  const [composerOpen, setComposerOpen] = useState(true)
+  const [composerHovered, setComposerHovered] = useState(false)
+  const [composerPinned, setComposerPinned] = useState<boolean>(() =>
+    loadStorage<boolean>(STORAGE_KEYS.composerPinned, false),
+  )
+  const [composerMobileOpen, setComposerMobileOpen] = useState(false)
+  const hoverCloseTimerRef = useRef<number | null>(null)
   const [showTranslation, setShowTranslation] = useState(true)
   const [selectedEntry, setSelectedEntry] = useState<WordEntry | null>(null)
 
@@ -100,8 +111,61 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false)
 
   const [speaking, setSpeaking] = useState(false)
+  const [paused, setPaused] = useState(false)
   const [speakingParaIdx, setSpeakingParaIdx] = useState<number | null>(null)
-  const [speechRate, setSpeechRate] = useState(0.95)
+  const [activeReadingWord, setActiveReadingWord] = useState<{
+    paragraphIndex: number
+    localWordIndex: number
+  } | null>(null)
+  const [speechSource, setSpeechSource] = useState<AudioPlaybackSource | null>(null)
+  const [speechRate, setSpeechRate] = useState<SpeechRate>(1.0)
+
+  useEffect(() => {
+    const unsubscribe = ttsService.subscribe((event) => {
+      if (event.owner !== 'reader') return
+      switch (event.type) {
+        case 'source':
+          setSpeechSource(event.source ?? null)
+          break
+        case 'start':
+          setSpeaking(true)
+          setPaused(false)
+          break
+        case 'pause':
+          setPaused(true)
+          break
+        case 'resume':
+          setPaused(false)
+          break
+        case 'paragraph':
+          if (event.paragraphIndex !== undefined) {
+            setSpeakingParaIdx(event.paragraphIndex)
+          }
+          break
+        case 'word':
+          if (event.paragraphIndex !== undefined && event.localWordIndex !== undefined) {
+            setSpeakingParaIdx(event.paragraphIndex)
+            setActiveReadingWord({
+              paragraphIndex: event.paragraphIndex,
+              localWordIndex: event.localWordIndex,
+            })
+          }
+          break
+        case 'end':
+        case 'error':
+          setSpeaking(false)
+          setPaused(false)
+          setSpeakingParaIdx(null)
+          setActiveReadingWord(null)
+          setSpeechSource(null)
+          break
+      }
+    })
+    return () => {
+      unsubscribe()
+      ttsService.stop('reader')
+    }
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.config, JSON.stringify(llmConfig))
@@ -121,12 +185,49 @@ export function App() {
   }, [starredWords])
 
   useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.composerPinned, JSON.stringify(composerPinned))
+  }, [composerPinned])
+
+  useEffect(() => {
+    return () => {
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current)
+      }
+    }
+  }, [])
+
+  const openHoverComposer = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current)
+      hoverCloseTimerRef.current = null
+    }
+    setComposerHovered(true)
+  }
+
+  const scheduleCloseHoverComposer = () => {
+    if (composerPinned) return
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current)
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setComposerHovered(false)
+      hoverCloseTimerRef.current = null
+    }, 220)
+  }
+
+  const showDesktopComposer = Boolean(lesson && (composerPinned || composerHovered))
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (settingsOpen) {
           setSettingsOpen(false)
         } else if (historyOpen) {
           setHistoryOpen(false)
+        } else if (composerMobileOpen) {
+          setComposerMobileOpen(false)
+        } else if (composerHovered && !composerPinned) {
+          setComposerHovered(false)
         } else if (selectedEntry) {
           setSelectedEntry(null)
         }
@@ -134,7 +235,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedEntry, settingsOpen, historyOpen])
+  }, [selectedEntry, settingsOpen, historyOpen, composerMobileOpen, composerHovered, composerPinned])
 
   const parsedWords = useMemo(() => parseWordInput(wordText), [wordText])
 
@@ -148,10 +249,6 @@ export function App() {
       lesson
         ? checkWordCoverage(lesson.targetWords, lesson.paragraphs, lesson.wordEntries)
         : { covered: [], missing: [] },
-    [lesson],
-  )
-  const totalWordsCount = useMemo(
-    () => (lesson ? countEnglishWords(lesson.paragraphs) : 0),
     [lesson],
   )
 
@@ -193,8 +290,15 @@ export function App() {
 
     stopSpeaking()
     setSpeaking(false)
+    setPaused(false)
     setSpeakingParaIdx(null)
+    setActiveReadingWord(null)
+    setSpeechSource(null)
     setSelectedEntry(null)
+    setComposerMobileOpen(false)
+    if (!composerPinned) {
+      setComposerHovered(false)
+    }
     setGenerating(true)
 
     try {
@@ -258,52 +362,68 @@ export function App() {
 
   const handleToggleReadAloud = () => {
     if (!lesson || !isSpeechSupported()) return
-    if (speaking && speakingParaIdx === null) {
-      stopSpeaking()
-      setSpeaking(false)
+    if (speaking) {
+      if (paused) ttsService.resume()
+      else ttsService.pause()
       return
     }
-    const fullText = `${lesson.title}. ${lesson.paragraphs.map((p) => p.en).join(' ')}`
+    const paragraphs = lesson.paragraphs.map((p) => p.en)
     setSpeaking(true)
-    setSpeakingParaIdx(null)
-    speakEnglish(fullText, speechRate, () => {
-      setSpeaking(false)
-      setSpeakingParaIdx(null)
+    setPaused(false)
+    setSpeakingParaIdx(0)
+    setActiveReadingWord(null)
+    void ttsService.speakParagraphs(paragraphs, {
+      owner: 'reader',
+      rate: speechRate,
+      startParagraphOffset: 0,
+      overrideConfig: ttsConfig,
     })
   }
 
-  const handleSpeakParagraph = (idx: number, text: string) => {
-    if (!isSpeechSupported()) return
+  const handleStopReadAloud = () => {
+    ttsService.stop('reader')
+    setSpeaking(false)
+    setPaused(false)
+    setSpeakingParaIdx(null)
+    setActiveReadingWord(null)
+    setSpeechSource(null)
+  }
+
+  const handleSpeakParagraph = (idx: number) => {
+    if (!lesson || !isSpeechSupported()) return
     if (speaking && speakingParaIdx === idx) {
-      stopSpeaking()
-      setSpeaking(false)
-      setSpeakingParaIdx(null)
+      if (paused) ttsService.resume()
+      else ttsService.pause()
       return
     }
+    const remaining = lesson.paragraphs.slice(idx).map((p) => p.en)
     setSpeaking(true)
+    setPaused(false)
     setSpeakingParaIdx(idx)
-    speakEnglish(text, speechRate, () => {
-      setSpeaking(false)
-      setSpeakingParaIdx(null)
+    setActiveReadingWord(null)
+    void ttsService.speakParagraphs(remaining, {
+      owner: 'reader',
+      rate: speechRate,
+      startParagraphOffset: idx,
+      overrideConfig: ttsConfig,
     })
   }
 
   const cycleSpeechRate = () => {
-    const rates = [0.75, 0.95, 1.15]
-    const nextIdx = (rates.indexOf(speechRate) + 1) % rates.length
-    setSpeechRate(rates[nextIdx])
-    if (speaking && lesson) {
-      stopSpeaking()
-      const textToRead =
-        speakingParaIdx !== null
-          ? lesson.paragraphs[speakingParaIdx]?.en ?? ''
-          : `${lesson.title}. ${lesson.paragraphs.map((p) => p.en).join(' ')}`
-      speakEnglish(textToRead, rates[nextIdx], () => {
-        setSpeaking(false)
-        setSpeakingParaIdx(null)
-      })
-    }
+    const currentIdx = SPEECH_RATES.indexOf(speechRate)
+    const nextRate = SPEECH_RATES[(currentIdx + 1) % SPEECH_RATES.length]
+    setSpeechRate(nextRate)
+    ttsService.setRate(nextRate)
   }
+
+  const sourceLabel =
+    speechSource === 'microsoft'
+      ? '微软'
+      : speechSource === 'google'
+        ? 'Google'
+        : speechSource === 'browser'
+          ? '本地'
+          : null
 
   const handleImportData = (data: {
     history?: GeneratedLesson[]
@@ -338,720 +458,802 @@ export function App() {
     }
   }
 
-  const activeStageInfo = lesson
-    ? GRADE_STAGES.find((s) => s.id === lesson.gradeStage)
-    : null
-  const activeGenreInfo = lesson
-    ? GENRES.find((g) => g.id === lesson.genre)
-    : null
   const canMakeEasier = lesson ? lesson.gradeStage !== 'primary-low' : false
-  const showRightWordPanel = Boolean(lesson && viewMode === 'read')
+
+  const renderComposerForm = (compact = false) => (
+    <div className={compact ? 'space-y-4' : 'space-y-5'}>
+      {/* Words */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <label className={`${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)]`}>
+            输入要学的英文单词
+          </label>
+          <div className="flex items-center gap-2">
+            {parsedWords.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setWordText('')}
+                className="text-xs text-[var(--ink-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+              >
+                清空
+              </button>
+            )}
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-mono font-semibold ${
+                parsedWords.length > 12
+                  ? 'bg-[var(--amber-soft)] text-[#923f0d]'
+                  : 'bg-[var(--forest-soft)] text-[var(--forest)]'
+              }`}
+            >
+              {parsedWords.length} 词
+            </span>
+          </div>
+        </div>
+
+        <textarea
+          rows={compact ? 3 : 4}
+          value={wordText}
+          onChange={(e) => setWordText(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault()
+              void runGenerate()
+            }
+          }}
+          placeholder="例如：morning, curious, umbrella, smile&#10;支持空格、逗号、换行分隔"
+          className={`w-full rounded-xl border border-[var(--line-strong)] bg-[var(--bg-paper)] px-3.5 py-2.5 font-mono leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:bg-white focus:ring-4 focus:ring-[var(--forest)]/10 resize-y ${
+            compact ? 'text-sm' : 'text-base rounded-2xl px-4 py-3'
+          }`}
+        />
+
+        {parsedWords.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {parsedWords.map((w) => (
+              <span
+                key={w.toLowerCase()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--amber-soft)] border border-[var(--amber-border)] px-2 py-0.5 text-[11px] font-mono font-medium text-[#923f0d]"
+              >
+                {w}
+                <button
+                  type="button"
+                  onClick={() => handleRemoveParsedWord(w)}
+                  className="text-[#923f0d]/60 hover:text-[var(--danger)] cursor-pointer"
+                  aria-label={`移除 ${w}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {parsedWords.length > 12 && (
+          <div className="mt-2 flex items-start gap-1.5 rounded-xl bg-[var(--amber-soft)] px-3 py-2 text-xs text-[#923f0d]">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>单词超过 12 个，建议每篇控制在 6–10 个词，故事更自然好读。</span>
+          </div>
+        )}
+      </div>
+
+      {/* Grade Stage */}
+      <div>
+        <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+          选择学段
+        </label>
+        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+          {GRADE_STAGES.map((stage) => {
+            const active = gradeStage === stage.id
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => setGradeStage(stage.id)}
+                className={`rounded-xl border px-3 py-2 text-left transition-all cursor-pointer ${
+                  active
+                    ? 'border-[var(--forest)] bg-[var(--forest)] text-white shadow-sm'
+                    : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
+                }`}
+              >
+                <div className="text-xs font-bold whitespace-nowrap">{stage.label}</div>
+                <div className={`text-[11px] mt-0.5 ${active ? 'text-white/80' : 'text-[var(--ink-muted)]'}`}>
+                  {stage.cefr}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Genre & Length */}
+      <div className={compact ? 'space-y-4' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
+        <div>
+          <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+            体裁
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {GENRES.map((g) => {
+              const active = genre === g.id
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => setGenre(g.id)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)] font-semibold'
+                      : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className={`block ${compact ? 'text-xs' : 'text-sm'} font-bold text-[var(--ink)] mb-2`}>
+            篇幅
+          </label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {LENGTHS.map((l) => {
+              const active = length === l.id
+              return (
+                <button
+                  key={l.id}
+                  type="button"
+                  onClick={() => setLength(l.id)}
+                  className={`rounded-lg border py-1.5 px-1.5 text-center transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)]'
+                      : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold whitespace-nowrap">{l.label}</div>
+                  <div className="text-[10px] opacity-75 whitespace-nowrap">{l.range}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Optional Topic */}
+      <div>
+        <label className="block text-xs font-semibold text-[var(--ink-soft)] mb-1.5">
+          场景提示（可选）
+        </label>
+        <input
+          type="text"
+          value={topicHint}
+          onChange={(e) => setTopicHint(e.target.value)}
+          placeholder="如：露营、校园运动会、厨房做饭..."
+          className="h-10 w-full rounded-xl border border-[var(--line)] bg-white px-3.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15"
+        />
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
+          {errorMsg}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => void runGenerate()}
+        disabled={generating}
+        className={`${compact ? 'h-11 text-sm rounded-xl' : 'h-12 text-base rounded-2xl'} w-full inline-flex items-center justify-center gap-2 bg-[var(--forest)] px-5 font-semibold text-white shadow-sm hover:bg-[var(--forest-hover)] disabled:opacity-60 transition-all cursor-pointer`}
+      >
+        {generating ? (
+          <>
+            <Loader2 className="h-4.5 w-4.5 animate-spin" />
+            正在生成课文…
+          </>
+        ) : (
+          <>
+            <Wand2 className="h-4.5 w-4.5" />
+            生成英文短文
+          </>
+        )}
+      </button>
+    </div>
+  )
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--bg-paper)]/92 backdrop-blur-md no-print">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 h-16">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--forest)] text-white shadow-sm">
-              <BookOpenText className="h-5 w-5" />
+      {/* Minimal, distraction-free Header */}
+      <header className="sticky top-0 z-30 h-14 border-b border-[var(--line)] bg-[var(--bg-paper)]/95 backdrop-blur-md no-print">
+        <div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--forest)] text-white">
+              <BookOpenText className="h-4.5 w-4.5" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[15px] font-bold tracking-tight text-[var(--ink)]">
-                  词境成文
-                </span>
-                <span className="hidden sm:inline font-editorial italic text-sm text-[var(--forest)]">
-                  LexiStory
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--ink-muted)] truncate">
-                面向学生的英文单词情景阅读练习册
-              </p>
-            </div>
+            <span className="text-[15px] font-bold tracking-tight text-[var(--ink)]">
+              词境成文
+            </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Center Reading Controls (only when lesson is open) */}
+          {lesson && !generating && (
+            <div className="flex items-center gap-2">
+              <div className="inline-flex h-9 items-center rounded-xl bg-[var(--bg-paper-soft)] p-1 border border-[var(--line)]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('read')}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-all cursor-pointer ${
+                    viewMode === 'read'
+                      ? 'bg-white text-[var(--forest)] shadow-xs'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  精读
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('cloze')
+                    setSelectedEntry(null)
+                  }}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-all cursor-pointer ${
+                    viewMode === 'cloze'
+                      ? 'bg-white text-[#923f0d] shadow-xs'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <PenLine className="h-3 w-3" />
+                  挖空
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.innerWidth >= 1024) {
+                    setComposerPinned((p) => {
+                      const next = !p
+                      if (next) setComposerHovered(true)
+                      else setComposerHovered(false)
+                      return next
+                    })
+                  } else {
+                    setComposerMobileOpen(true)
+                  }
+                }}
+                className={`inline-flex h-9 items-center gap-1 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                  composerPinned
+                    ? 'border-[var(--forest)]/40 bg-[var(--forest-soft)] text-[var(--forest)]'
+                    : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--forest)]/40 hover:text-[var(--forest)]'
+                }`}
+                title="鼠标移至屏幕左侧可自动展开换词面板，点击可固定/取消固定"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">换词</span>
+              </button>
+            </div>
+          )}
+
+          {/* Right Utilities */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {lesson && !generating && (
+              <>
+                {viewMode === 'read' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTranslation((v) => !v)}
+                    className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                      showTranslation
+                        ? 'border-[var(--forest)]/30 bg-[var(--forest-soft)] text-[var(--forest)]'
+                        : 'border-transparent text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
+                    }`}
+                    title="显示/隐藏译文"
+                  >
+                    <Languages className="h-4 w-4" />
+                    <span className="hidden md:inline">译文</span>
+                  </button>
+                )}
+
+                {isSpeechSupported() && (
+                  <div className="inline-flex h-9 items-center rounded-xl border border-[var(--line)] bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={handleToggleReadAloud}
+                      className={`inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        speaking && !paused
+                          ? 'bg-[var(--forest-soft)] text-[var(--forest)]'
+                          : 'text-[var(--ink)] hover:bg-[var(--bg-paper-soft)]'
+                      }`}
+                      title={speaking ? (paused ? '继续朗读' : '暂停朗读') : '连续朗读全文'}
+                    >
+                      {speaking && !paused ? (
+                        <>
+                          <Pause className="h-3.5 w-3.5 text-[var(--forest)]" />
+                          <span className="hidden sm:inline">暂停</span>
+                        </>
+                      ) : speaking && paused ? (
+                        <>
+                          <Play className="h-3.5 w-3.5 fill-[var(--forest)] text-[var(--forest)]" />
+                          <span className="hidden sm:inline">继续</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-4 w-4 text-[var(--forest)]" />
+                          <span className="hidden sm:inline">朗读</span>
+                        </>
+                      )}
+                    </button>
+                    {speaking && (
+                      <button
+                        type="button"
+                        onClick={handleStopReadAloud}
+                        className="inline-flex h-full items-center border-l border-[var(--line)] px-2 text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
+                        title="停止朗读"
+                        aria-label="停止朗读"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={cycleSpeechRate}
+                      className="h-full border-l border-[var(--line)] px-2 text-[11px] font-mono text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                      title="切换语速（0.8× / 1.0× / 1.2×）"
+                    >
+                      {speechRate.toFixed(1)}×
+                    </button>
+                    {sourceLabel && (
+                      <span
+                        className="hidden md:inline-flex h-full items-center border-l border-[var(--line)] bg-[var(--bg-paper-soft)] px-2 text-[10px] font-semibold text-[var(--ink-muted)]"
+                        title={`当前朗读来源：${sourceLabel}`}
+                      >
+                        {sourceLabel}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)] transition-colors cursor-pointer"
+                  title="打印学习单"
+                >
+                  <Printer className="h-4 w-4" />
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--line)] bg-white px-3 text-xs font-medium text-[var(--ink-soft)] hover:border-[var(--line-strong)] hover:text-[var(--ink)] transition-colors cursor-pointer"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)] transition-colors cursor-pointer"
+              title="历史记录与生词本"
             >
-              <History className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">记录与生词</span>
+              <History className="h-4 w-4" />
               {starredWords.length > 0 && (
-                <span className="rounded-full bg-[var(--amber-soft)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#8f4212]">
-                  {starredWords.length}
-                </span>
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[var(--amber)]" />
               )}
             </button>
 
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors cursor-pointer ${
                 isApiReady
-                  ? 'border-[var(--forest)]/30 bg-[var(--forest-soft)] text-[var(--forest)] hover:bg-[var(--forest-soft)]/80'
-                  : 'border-[var(--amber)]/50 bg-[var(--amber-soft)] text-[#8f4212] hover:bg-[var(--amber-soft)]/80'
+                  ? 'text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
+                  : 'bg-[var(--amber-soft)] text-[#923f0d] border border-[var(--amber-border)]'
               }`}
+              title="模型与语音配置"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  isApiReady ? 'bg-[var(--forest)]' : 'bg-[var(--amber)] animate-pulse'
-                }`}
-              />
-              <Settings className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline max-w-[130px] truncate">
-                {isApiReady ? llmConfig.model : 'API 配置'}
-              </span>
+              <Settings className="h-4 w-4" />
+              {!isApiReady && <span className="hidden sm:inline font-semibold">配置 API</span>}
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6 py-6">
+      {/* Left-edge hover trigger strip (desktop only, when lesson is open & panel not visible) */}
+      {lesson && !generating && !showDesktopComposer && (
         <div
-          className={`flex flex-col lg:flex-row gap-5 items-start ${
-            composerOpen || showRightWordPanel ? '' : 'justify-center'
-          }`}
+          onMouseEnter={openHoverComposer}
+          className="hidden lg:flex fixed left-0 top-14 bottom-0 w-7 z-20 items-center justify-start group cursor-pointer no-print"
+          aria-label="移至此处展开换词面板"
         >
-          {/* Left Collapsible Composer Panel */}
-          {composerOpen && (
-            <section className="w-full lg:w-[300px] shrink-0 paper-sheet rounded-2xl p-5 space-y-4 no-print lg:sticky lg:top-24">
-              <div className="flex items-center justify-between pb-3 border-b border-[var(--line)]">
-                <span className="text-xs font-bold tracking-wide text-[var(--ink)]">
-                  出题与词表设置
-                </span>
+          <div className="h-20 w-1.5 ml-1 rounded-full bg-[var(--line-strong)]/70 group-hover:bg-[var(--forest)] group-hover:w-2 transition-all" />
+        </div>
+      )}
+
+      {/* Main Stage */}
+      <main
+        className={`mx-auto w-full flex-1 px-4 sm:px-6 py-8 sm:py-12 transition-all ${
+          showDesktopComposer ? 'max-w-[1460px]' : 'max-w-6xl'
+        }`}
+      >
+        {generating ? (
+          /* Clean Generating State */
+          <div className="max-w-[66ch] mx-auto py-16 space-y-6 animate-pulse">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-[var(--forest)]">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              正在为你创作专属英文短文…
+            </div>
+            <div className="h-11 w-2/3 rounded-xl bg-[var(--line)]/70" />
+            <div className="space-y-3.5 pt-6">
+              <div className="h-5 w-full rounded bg-[var(--line)]/60" />
+              <div className="h-5 w-11/12 rounded bg-[var(--line)]/60" />
+              <div className="h-5 w-4/5 rounded bg-[var(--line)]/60" />
+            </div>
+            <div className="space-y-3.5 pt-4">
+              <div className="h-5 w-full rounded bg-[var(--line)]/50" />
+              <div className="h-5 w-10/12 rounded bg-[var(--line)]/50" />
+              <div className="h-5 w-3/4 rounded bg-[var(--line)]/50" />
+            </div>
+          </div>
+        ) : !lesson ? (
+          /* Screen 1: Bold Centered Composer (Zero Split-Screen Clutter) */
+          <div className="max-w-2xl mx-auto space-y-7 animate-fade-in-up">
+            <div className="text-center space-y-2.5">
+              <h1 className="font-editorial text-4xl sm:text-5xl font-semibold tracking-tight text-[var(--ink)]">
+                词境成文
+              </h1>
+              <p className="text-sm sm:text-base text-[var(--ink-soft)]">
+                输入正在学的英文单词，生成一篇清爽、好读、适合当前学段的短文
+              </p>
+            </div>
+
+            <div className="paper-sheet rounded-3xl p-6 sm:p-8">
+              {renderComposerForm()}
+            </div>
+
+            {history.length > 0 && (
+              <div className="text-center">
                 <button
                   type="button"
-                  onClick={() => setComposerOpen(false)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)] transition-colors cursor-pointer"
-                  title="收起设置栏，进入专注阅读"
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--forest)] transition-colors cursor-pointer"
                 >
-                  <Maximize2 className="h-3 w-3" />
-                  收起
+                  <History className="h-3.5 w-3.5" />
+                  打开之前的历史短文（{history.length} 篇）
                 </button>
               </div>
-
-              {/* Step 1: Words */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-semibold text-[var(--ink)]">
-                    目标单词
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {parsedWords.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setWordText('')}
-                        className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
-                      >
-                        清空
-                      </button>
-                    )}
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-mono font-medium ${
-                        parsedWords.length > 12
-                          ? 'bg-[var(--amber-soft)] text-[#8f4212]'
-                          : 'bg-[var(--forest-soft)] text-[var(--forest)]'
-                      }`}
-                    >
-                      {parsedWords.length} 词
-                    </span>
-                  </div>
-                </div>
-
-                <textarea
-                  rows={4}
-                  value={wordText}
-                  onChange={(e) => setWordText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault()
-                      void runGenerate()
-                    }
-                  }}
-                  placeholder="输入或粘贴英文单词&#10;支持空格、逗号、换行分隔&#10;（Cmd/Ctrl + Enter 快速生成）"
-                  className="w-full rounded-xl border border-[var(--line)] bg-white px-3 py-2 text-sm font-mono leading-relaxed text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15 resize-y"
-                />
-
-                {parsedWords.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                    {parsedWords.map((w) => (
-                      <span
-                        key={w.toLowerCase()}
-                        className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-paper-soft)] border border-[var(--line)] px-1.5 py-0.5 text-[11px] font-mono text-[var(--ink-soft)]"
-                      >
-                        {w}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveParsedWord(w)}
-                          className="text-[var(--ink-muted)] hover:text-[var(--danger)] cursor-pointer"
-                          aria-label={`移除 ${w}`}
-                        >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {parsedWords.length > 12 && (
-                  <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-[var(--amber-soft)] px-2.5 py-2 text-[11px] text-[#8f4212]">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                    <span>词数超过 12 个，建议拆分（每篇 6–10 词更好读）。</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Step 2: Grade Stage */}
-              <div className="pt-3 border-t border-[var(--line)]">
-                <label className="block text-xs font-semibold text-[var(--ink)] mb-2">
-                  学生学段
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {GRADE_STAGES.map((stage) => {
-                    const active = gradeStage === stage.id
-                    return (
-                      <button
-                        key={stage.id}
-                        type="button"
-                        onClick={() => setGradeStage(stage.id)}
-                        className={`rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer ${
-                          active
-                            ? 'border-[var(--forest)] bg-[var(--forest-soft)] text-[var(--forest)]'
-                            : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-semibold">{stage.label}</span>
-                          <span className="text-[10px] font-mono opacity-75">
-                            {stage.cefr}
-                          </span>
-                        </div>
-                        <div className="text-[10px] opacity-75 mt-0.5">{stage.subLabel}</div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {/* Step 3: Genre & Length */}
-              <div className="pt-3 border-t border-[var(--line)] space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink)] mb-2">
-                    课文体裁
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {GENRES.map((g) => {
-                      const active = genre === g.id
-                      return (
-                        <button
-                          key={g.id}
-                          type="button"
-                          onClick={() => setGenre(g.id)}
-                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                            active
-                              ? 'border-[var(--forest)] bg-[var(--forest)] text-white'
-                              : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
-                          }`}
-                        >
-                          {g.label}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink)] mb-2">
-                    篇幅长度
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {LENGTHS.map((l) => {
-                      const active = length === l.id
-                      return (
-                        <button
-                          key={l.id}
-                          type="button"
-                          onClick={() => setLength(l.id)}
-                          className={`rounded-lg border py-1.5 px-1.5 text-center transition-colors cursor-pointer ${
-                            active
-                              ? 'border-[var(--amber)] bg-[var(--amber-soft)] text-[#8f4212]'
-                              : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:border-[var(--line-strong)]'
-                          }`}
-                        >
-                          <div className="text-[11px] font-semibold">{l.label}</div>
-                          <div className="text-[10px] opacity-80">{l.range}</div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink)] mb-1.5">
-                    主题提示 <span className="font-normal text-[var(--ink-muted)]">（可选）</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={topicHint}
-                    onChange={(e) => setTopicHint(e.target.value)}
-                    placeholder="如：露营、运动会、太空探险..."
-                    className="h-9 w-full rounded-xl border border-[var(--line)] bg-white px-3 text-xs text-[var(--ink)] outline-none focus:border-[var(--forest)] focus:ring-2 focus:ring-[var(--forest)]/15"
-                  />
-                </div>
-              </div>
-
-              {errorMsg && (
-                <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
-                  {errorMsg}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => void runGenerate()}
-                disabled={generating}
-                className="h-10 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--forest)] px-4 text-sm font-semibold text-white shadow-sm hover:bg-[var(--forest-hover)] disabled:opacity-60 transition-all cursor-pointer"
+            )}
+          </div>
+        ) : (
+          /* Screen 2: Pure, Distraction-Free Full-Focus Reader (with non-overlapping left panel) */
+          <div className="flex flex-col lg:flex-row gap-7 items-start">
+            {/* Desktop non-overlapping left composer panel (hover-reveal or pinned) */}
+            {showDesktopComposer && (
+              <aside
+                onMouseEnter={openHoverComposer}
+                onMouseLeave={scheduleCloseHoverComposer}
+                className="hidden lg:block w-[336px] shrink-0 paper-sheet rounded-2xl p-5 lg:sticky lg:top-20 max-h-[calc(100vh-100px)] overflow-y-auto no-print animate-slide-in-left"
               >
-                {generating ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    正在生成课文...
-                  </>
-                ) : (
-                  <>
-                    <Wand2 className="h-4 w-4" />
-                    生成英文短文
-                  </>
-                )}
-              </button>
-            </section>
-          )}
-
-          {/* Center Reading Workbook Sheet */}
-          <article
-            className={`w-full min-w-0 paper-sheet rounded-2xl print-article transition-all ${
-              composerOpen || showRightWordPanel ? 'flex-1' : 'max-w-[820px]'
-            }`}
-          >
-            {/* Top Standardized Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] px-5 sm:px-7 py-3.5 bg-[var(--bg-paper-soft)]/55 rounded-t-2xl no-print">
-              <div className="flex items-center gap-2">
-                {!composerOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setComposerOpen(true)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--line)] bg-white px-3 text-xs font-medium text-[var(--ink-soft)] hover:border-[var(--forest)]/40 hover:text-[var(--forest)] transition-colors cursor-pointer"
-                  >
-                    <PanelLeftOpen className="h-3.5 w-3.5" />
-                    编辑词表
-                  </button>
-                )}
-
-                {lesson && (
-                  <div className="inline-flex h-9 items-center rounded-xl bg-white p-1 border border-[var(--line)]">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('read')}
-                      className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all cursor-pointer ${
-                        viewMode === 'read'
-                          ? 'bg-[var(--forest-soft)] text-[var(--forest)]'
-                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      <BookOpenText className="h-3.5 w-3.5" />
-                      精读
-                    </button>
+                <div className="flex items-center justify-between pb-3 mb-4 border-b border-[var(--line)]">
+                  <span className="text-xs font-bold tracking-wide text-[var(--ink)]">
+                    换词 / 重新生成
+                  </span>
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
-                        setViewMode('cloze')
-                        setSelectedEntry(null)
+                        setComposerPinned((p) => {
+                          const next = !p
+                          if (next) setComposerHovered(true)
+                          return next
+                        })
                       }}
-                      className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all cursor-pointer ${
-                        viewMode === 'cloze'
-                          ? 'bg-[var(--amber-soft)] text-[#8f4212]'
-                          : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        composerPinned
+                          ? 'bg-[var(--forest-soft)] text-[var(--forest)]'
+                          : 'text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)]'
                       }`}
+                      title={composerPinned ? '取消固定（移开鼠标自动收起）' : '固定在左侧不自动收起'}
                     >
-                      <PenLine className="h-3.5 w-3.5" />
-                      挖空自测
+                      {composerPinned ? (
+                        <>
+                          <Pin className="h-3 w-3" />
+                          已固定
+                        </>
+                      ) : (
+                        <>
+                          <PinOff className="h-3 w-3" />
+                          固定
+                        </>
+                      )}
+                    </button>
+                    {!composerPinned && (
+                      <button
+                        type="button"
+                        onClick={() => setComposerHovered(false)}
+                        className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)] cursor-pointer"
+                        aria-label="收起换词面板"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {renderComposerForm(true)}
+              </aside>
+            )}
+
+            <article
+              className={`w-full min-w-0 max-w-[740px] print-article ${
+                showDesktopComposer || (selectedEntry && viewMode === 'read')
+                  ? 'mx-auto'
+                  : 'mx-auto'
+              }`}
+            >
+              {/* Print-only student header */}
+              <div className="print-only mb-6 border-b border-neutral-300 pb-3 text-xs text-neutral-700">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sm text-black">
+                    词境成文 · 英语情景阅读学习单
+                  </span>
+                  <span>姓名：__________　班级：________　日期：__________</span>
+                </div>
+              </div>
+
+              {/* Bold, prominent title */}
+              <header className="mb-9 sm:mb-11">
+                <h1 className="font-editorial text-4xl sm:text-[46px] font-semibold tracking-tight text-[var(--ink)] leading-[1.15]">
+                  {lesson.title}
+                </h1>
+                {lesson.titleZh && (showTranslation || viewMode === 'cloze') && (
+                  <p className="mt-2.5 text-base sm:text-lg text-[var(--ink-muted)]">
+                    {lesson.titleZh}
+                  </p>
+                )}
+              </header>
+
+              {/* Reading / Cloze Content — Zero visual noise */}
+              {viewMode === 'read' ? (
+                <div className="space-y-8">
+                  {lesson.paragraphs.map((p, idx) => {
+                    const tokens = tokenizeParagraphForReading(p.en, lesson.wordEntries)
+                    const isThisParaSpeaking =
+                      speaking && speakingParaIdx === idx
+                    return (
+                      <div
+                        key={idx}
+                        className={`group relative rounded-2xl transition-colors ${
+                          isThisParaSpeaking
+                            ? 'bg-[var(--forest-soft)]/55 -mx-4 px-4 py-3'
+                            : ''
+                        }`}
+                      >
+                        {isSpeechSupported() && (
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakParagraph(idx)}
+                            className={`no-print hidden sm:inline-flex absolute -left-10 top-2 h-7 w-7 items-center justify-center rounded-full transition-all cursor-pointer ${
+                              isThisParaSpeaking
+                                ? 'opacity-100 bg-[var(--forest)] text-white shadow-sm'
+                                : 'opacity-0 group-hover:opacity-100 bg-[var(--bg-paper-soft)] text-[var(--ink-muted)] hover:text-[var(--forest)] hover:bg-[var(--forest-soft)]'
+                            }`}
+                            title={
+                              isThisParaSpeaking
+                                ? paused
+                                  ? '继续朗读'
+                                  : '暂停朗读'
+                                : '从本段开始连续朗读'
+                            }
+                          >
+                            {isThisParaSpeaking ? (
+                              paused ? (
+                                <Play className="h-3 w-3 fill-current" />
+                              ) : (
+                                <Pause className="h-3 w-3" />
+                              )
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+
+                        <p className="font-editorial text-[22px] sm:text-[25px] leading-[2.0] text-[var(--ink)] m-0">
+                          {tokens.map((tok, sIdx) => {
+                            if (tok.type === 'space') {
+                              return <span key={sIdx}>{tok.value}</span>
+                            }
+                            const isReadingNow =
+                              activeReadingWord?.paragraphIndex === idx &&
+                              activeReadingWord?.localWordIndex === tok.wordIndex
+                            if (tok.entry) {
+                              const isActive =
+                                selectedEntry?.word.toLowerCase() ===
+                                tok.entry.word.toLowerCase()
+                              return (
+                                <button
+                                  key={sIdx}
+                                  type="button"
+                                  data-active={isActive}
+                                  data-reading={isReadingNow}
+                                  onClick={() => setSelectedEntry(tok.entry!)}
+                                  className="target-word-chip font-editorial inline align-baseline font-medium"
+                                >
+                                  {tok.value}
+                                </button>
+                              )
+                            }
+                            return (
+                              <span
+                                key={sIdx}
+                                className={`reading-word ${
+                                  isReadingNow ? 'reading-word-active' : ''
+                                }`}
+                              >
+                                {tok.value}
+                              </span>
+                            )
+                          })}
+                        </p>
+
+                        {showTranslation && p.zh && (
+                          <p className="mt-2.5 text-[15px] leading-relaxed text-[var(--ink-muted)]">
+                            {p.zh}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <ClozeView lesson={lesson} />
+              )}
+
+              {/* Quiet, clean Word Bank at the bottom (clicking does NOT open word card) */}
+              <section className="mt-14 pt-8 border-t border-[var(--line)]">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)] mb-5">
+                  本课词汇表
+                </h2>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {lesson.wordEntries.map((entry) => {
+                    const isStarred = starredSet.has(entry.word.toLowerCase())
+                    return (
+                      <div
+                        key={entry.word}
+                        className="flex items-start justify-between gap-3 rounded-xl border border-[var(--line)] bg-white px-4 py-3"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-baseline gap-2 flex-wrap">
+                            <span className="font-editorial text-[19px] font-semibold text-[var(--ink)]">
+                              {entry.word}
+                            </span>
+                            {entry.pos && (
+                              <span className="text-xs text-[var(--forest)] font-medium">
+                                {entry.pos}
+                              </span>
+                            )}
+                            {entry.phonetic && (
+                              <span className="text-xs font-mono text-[var(--ink-muted)]">
+                                {entry.phonetic}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm text-[var(--ink-soft)] mt-0.5 leading-snug">
+                            {entry.meaningZh}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-0.5 shrink-0 no-print">
+                          {isSpeechSupported() && (
+                            <button
+                              type="button"
+                              onClick={() => speakEnglish(entry.word, 0.88)}
+                              className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--forest-soft)] hover:text-[var(--forest)] transition-colors cursor-pointer"
+                              title="听发音"
+                            >
+                              <Volume2 className="h-4 w-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStar(entry)}
+                            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--amber-soft)] transition-colors cursor-pointer"
+                            title={isStarred ? '从生词本移除' : '加入生词本'}
+                          >
+                            <Star
+                              className={`h-4 w-4 ${
+                                isStarred ? 'fill-[var(--amber)] text-[var(--amber)]' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+
+              {/* Quiet Footer Actions */}
+              <footer className="mt-10 pt-5 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+                <div className="text-[var(--ink-muted)]">
+                  {coverage.missing.length > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 text-[#923f0d]">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      本次遗漏：<strong className="font-mono">{coverage.missing.join(', ')}</strong>
+                    </span>
+                  ) : (
+                    <span>点击文中橙色高亮词，可在右侧查看精解与造句</span>
+                  )}
+                </div>
+
+                {isApiReady && (
+                  <div className="flex items-center gap-2">
+                    {canMakeEasier && (
+                      <button
+                        type="button"
+                        onClick={handleEasierRewrite}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[var(--ink-soft)] hover:bg-black/5 hover:text-[var(--forest)] transition-colors cursor-pointer"
+                      >
+                        <ArrowDownRight className="h-3.5 w-3.5" />
+                        更简单重写
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runGenerate({
+                          words: lesson.targetWords,
+                          gradeStage: lesson.gradeStage,
+                          genre: lesson.genre,
+                          length: lesson.length,
+                          topicHint: lesson.topicHint,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[var(--ink-soft)] hover:bg-black/5 hover:text-[#923f0d] transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      换一篇
                     </button>
                   </div>
                 )}
-              </div>
+              </footer>
+            </article>
 
-              {lesson && (
-                <div className="flex items-center gap-2">
-                  {viewMode === 'read' && (
-                    <button
-                      type="button"
-                      onClick={() => setShowTranslation((v) => !v)}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer ${
-                        showTranslation
-                          ? 'border-[var(--forest)]/30 bg-[var(--forest-soft)] text-[var(--forest)]'
-                          : 'border-[var(--line)] bg-white text-[var(--ink-soft)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      <Languages className="h-3.5 w-3.5" />
-                      <span>译文</span>
-                    </button>
-                  )}
-
-                  {isSpeechSupported() && (
-                    <div className="inline-flex h-9 items-center rounded-xl border border-[var(--line)] bg-white overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={handleToggleReadAloud}
-                        className="inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-paper-soft)] transition-colors cursor-pointer"
-                      >
-                        {speaking && speakingParaIdx === null ? (
-                          <>
-                            <Square className="h-3 w-3 fill-[var(--danger)] text-[var(--danger)]" />
-                            <span>停止</span>
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="h-3.5 w-3.5 text-[var(--forest)]" />
-                            <span>全文朗读</span>
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={cycleSpeechRate}
-                        className="h-full border-l border-[var(--line)] px-2 text-[11px] font-mono text-[var(--ink-muted)] hover:text-[var(--ink)] hover:bg-[var(--bg-paper-soft)] cursor-pointer"
-                        title="切换朗读语速"
-                      >
-                        {speechRate}x
-                      </button>
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--line)] bg-white px-3 text-xs font-medium text-[var(--ink-soft)] hover:text-[var(--ink)] hover:border-[var(--line-strong)] transition-colors cursor-pointer"
-                    title="打印 A4 学习单"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">打印</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Inner Reading Body */}
-            <div className="px-6 sm:px-9 py-7 sm:py-9">
-              {generating ? (
-                <div className="max-w-[66ch] mx-auto py-8 space-y-6 animate-pulse">
-                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--forest)]">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    正在按「{GRADE_STAGES.find((s) => s.id === gradeStage)?.label}」难度生成短文与单词精解…
-                  </div>
-                  <div className="h-9 w-2/3 rounded-lg bg-[var(--line)]/60" />
-                  <div className="space-y-3 pt-4 border-t border-[var(--line)]">
-                    <div className="h-4 w-full rounded bg-[var(--line)]/55" />
-                    <div className="h-4 w-11/12 rounded bg-[var(--line)]/55" />
-                    <div className="h-4 w-4/5 rounded bg-[var(--line)]/55" />
-                  </div>
-                  <div className="space-y-3 pt-2">
-                    <div className="h-4 w-full rounded bg-[var(--line)]/45" />
-                    <div className="h-4 w-10/12 rounded bg-[var(--line)]/45" />
-                    <div className="h-4 w-3/4 rounded bg-[var(--line)]/45" />
-                  </div>
-                </div>
-              ) : !lesson ? (
-                /* Empty State */
-                <div className="max-w-lg mx-auto py-16 text-center space-y-5">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--forest-soft)] text-[var(--forest)]">
-                    <BookOpenText className="h-7 w-7" />
-                  </div>
-                  <div className="space-y-2">
-                    <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--ink)]">
-                      把所学单词编成一篇好读的课文
-                    </h1>
-                    <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
-                      在左侧输入英文单词，选择学生学段与体裁，点击「生成英文短文」即可开始精读、点读、查词精解与挖空自测。
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-                    {!isApiReady && (
-                      <button
-                        type="button"
-                        onClick={() => setSettingsOpen(true)}
-                        className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--amber)] px-4 text-xs font-semibold text-white hover:bg-[#b55c22] transition-colors cursor-pointer"
-                      >
-                        <Settings className="h-4 w-4" />
-                        先配置大模型 API
-                      </button>
-                    )}
-                    {history.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setHistoryOpen(true)}
-                        className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--line-strong)] bg-white px-4 text-xs font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] hover:bg-black/5 transition-colors cursor-pointer"
-                      >
-                        <History className="h-4 w-4" />
-                        打开历史短文 ({history.length})
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Print-only student header */}
-                  <div className="print-only mb-6 border-b border-neutral-300 pb-3 text-xs text-neutral-700">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm text-black">
-                        词境成文 · 英语情景阅读学习单
-                      </span>
-                      <span>姓名：__________　班级：________　日期：__________</span>
-                    </div>
-                  </div>
-
-                  {/* Lesson Title & Meta */}
-                  <header className="max-w-[66ch] mx-auto">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] mb-3">
-                      <span className="rounded-md bg-[var(--forest-soft)] px-2 py-0.5 font-semibold text-[var(--forest)]">
-                        {activeStageInfo?.label} · {activeStageInfo?.cefr}
-                      </span>
-                      <span className="rounded-md bg-[var(--bg-paper-soft)] border border-[var(--line)] px-2 py-0.5 text-[var(--ink-soft)]">
-                        {activeGenreInfo?.label}
-                      </span>
-                      <span className="rounded-md bg-[var(--bg-paper-soft)] border border-[var(--line)] px-2 py-0.5 font-mono text-[var(--ink-muted)]">
-                        {totalWordsCount} words
-                      </span>
-                    </div>
-
-                    <h1 className="font-editorial text-3xl sm:text-[36px] font-semibold tracking-tight text-[var(--ink)] leading-[1.18]">
-                      {lesson.title}
-                    </h1>
-                    {lesson.titleZh && (showTranslation || viewMode === 'cloze') && (
-                      <p className="mt-2 text-sm text-[var(--ink-muted)]">
-                        {lesson.titleZh}
-                      </p>
-                    )}
-
-                    {/* Status & Quick Rewrite Bar */}
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-[var(--line)] text-xs no-print">
-                      {coverage.missing.length === 0 ? (
-                        <span className="inline-flex items-center gap-1.5 text-[var(--forest)] font-medium">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          目标词全覆盖（{coverage.covered.length}/{lesson.targetWords.length}）
-                        </span>
-                      ) : (
-                        <div className="inline-flex flex-wrap items-center gap-2 text-[#8f4212]">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            遗漏：<strong className="font-mono">{coverage.missing.join(', ')}</strong>
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-1.5">
-                        {isApiReady && canMakeEasier && (
-                          <button
-                            type="button"
-                            onClick={handleEasierRewrite}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--ink-soft)] hover:border-[var(--forest)]/40 hover:text-[var(--forest)] transition-colors cursor-pointer"
-                            title="降一档难度并缩短篇幅重新生成"
-                          >
-                            <ArrowDownRight className="h-3 w-3" />
-                            更简单重写
-                          </button>
-                        )}
-                        {isApiReady && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runGenerate({
-                                words: lesson.targetWords,
-                                gradeStage: lesson.gradeStage,
-                                genre: lesson.genre,
-                                length: lesson.length,
-                                topicHint: lesson.topicHint,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--ink-soft)] hover:border-[var(--amber)] hover:text-[#8f4212] transition-colors cursor-pointer"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            换一篇
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </header>
-
-                  {/* Reading / Cloze Body */}
-                  <div className="max-w-[66ch] mx-auto mt-7">
-                    {viewMode === 'read' ? (
-                      <div className="space-y-6">
-                        {lesson.paragraphs.map((p, idx) => {
-                          const segments = tokenizeParagraph(p.en, lesson.wordEntries)
-                          const isThisParaSpeaking =
-                            speaking && speakingParaIdx === idx
-                          return (
-                            <div
-                              key={idx}
-                              className={`grid grid-cols-[auto_1fr] gap-3 items-start rounded-xl px-2 -mx-2 py-1.5 transition-colors ${
-                                isThisParaSpeaking ? 'bg-[var(--forest-soft)]/55' : ''
-                              }`}
-                            >
-                              <div className="flex flex-col items-center gap-1 pt-1.5 no-print">
-                                <span className="text-[11px] font-mono text-[var(--ink-muted)]/75 select-none">
-                                  {String(idx + 1).padStart(2, '0')}
-                                </span>
-                                {isSpeechSupported() && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpeakParagraph(idx, p.en)}
-                                    className={`rounded-md p-1 transition-colors cursor-pointer ${
-                                      isThisParaSpeaking
-                                        ? 'text-[var(--forest)] bg-white shadow-xs'
-                                        : 'text-[var(--ink-muted)]/60 hover:text-[var(--forest)] hover:bg-[var(--forest-soft)]'
-                                    }`}
-                                    title={isThisParaSpeaking ? '停止本段朗读' : '朗读本段'}
-                                  >
-                                    {isThisParaSpeaking ? (
-                                      <Square className="h-2.5 w-2.5 fill-current" />
-                                    ) : (
-                                      <Volume2 className="h-3 w-3" />
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-
-                              <div className="space-y-2">
-                                <p className="font-editorial text-[20px] sm:text-[21px] leading-[1.95] text-[var(--ink)] m-0">
-                                  {segments.map((seg, sIdx) => {
-                                    if (seg.type === 'word' && seg.entry) {
-                                      const isActive =
-                                        selectedEntry?.word.toLowerCase() ===
-                                        seg.entry.word.toLowerCase()
-                                      return (
-                                        <button
-                                          key={sIdx}
-                                          type="button"
-                                          data-active={isActive}
-                                          onClick={() => setSelectedEntry(seg.entry!)}
-                                          className="target-word-chip font-editorial inline align-baseline font-medium"
-                                        >
-                                          {seg.value}
-                                        </button>
-                                      )
-                                    }
-                                    return <span key={sIdx}>{seg.value}</span>
-                                  })}
-                                </p>
-                                {showTranslation && p.zh && (
-                                  <p className="text-[14px] leading-relaxed text-[var(--ink-muted)] pl-3 border-l-2 border-[var(--line-strong)]">
-                                    {p.zh}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    ) : (
-                      <ClozeView lesson={lesson} />
-                    )}
-                  </div>
-
-                  {/* Standardized Word Bank Glossary (clicking rows does NOT open word card) */}
-                  <section className="max-w-[66ch] mx-auto mt-10 pt-6 border-t border-[var(--line)]">
-                    <div className="flex items-baseline justify-between mb-4">
-                      <h2 className="text-sm font-bold text-[var(--ink)]">
-                        本课词汇表（Word Bank）
-                      </h2>
-                      <span className="text-[11px] font-mono text-[var(--ink-muted)]">
-                        {lesson.wordEntries.length} words
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {lesson.wordEntries.map((entry) => {
-                        const isStarred = starredSet.has(entry.word.toLowerCase())
-                        return (
-                          <div
-                            key={entry.word}
-                            className="flex items-start justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--bg-paper-soft)]/45 px-3.5 py-2.5"
-                          >
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-baseline gap-2 flex-wrap">
-                                <span className="font-editorial text-[17px] font-semibold text-[var(--ink)]">
-                                  {entry.word}
-                                </span>
-                                {entry.pos && (
-                                  <span className="text-[11px] text-[var(--forest)] font-medium">
-                                    {entry.pos}
-                                  </span>
-                                )}
-                                {entry.phonetic && (
-                                  <span className="text-[11px] font-mono text-[var(--ink-muted)]">
-                                    {entry.phonetic}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-xs text-[var(--ink-soft)] mt-0.5 leading-snug">
-                                {entry.meaningZh}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-0.5 shrink-0 no-print">
-                              {isSpeechSupported() && (
-                                <button
-                                  type="button"
-                                  onClick={() => speakEnglish(entry.word, 0.88)}
-                                  className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--forest-soft)] hover:text-[var(--forest)] transition-colors cursor-pointer"
-                                  title="听发音"
-                                >
-                                  <Volume2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleToggleStar(entry)}
-                                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--amber-soft)] transition-colors cursor-pointer"
-                                title={isStarred ? '从生词本移除' : '加入生词本'}
-                              >
-                                <Star
-                                  className={`h-3.5 w-3.5 ${
-                                    isStarred ? 'fill-[var(--amber)] text-[var(--amber)]' : ''
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </section>
-                </>
-              )}
-            </div>
-          </article>
-
-          {/* Right Docked Word Card Panel (only shown in reading mode when a lesson exists) */}
-          {showRightWordPanel && (
-            <WordCardPanel
-              entry={selectedEntry}
-              isStarred={
-                selectedEntry
-                  ? starredSet.has(selectedEntry.word.toLowerCase())
-                  : false
-              }
-              onToggleStar={handleToggleStar}
-              onClose={() => setSelectedEntry(null)}
-            />
-          )}
-        </div>
+            {/* Right Word Card Panel — ONLY appears when a highlighted word is clicked */}
+            {viewMode === 'read' && selectedEntry && (
+              <WordCardPanel
+                entry={selectedEntry}
+                isStarred={starredSet.has(selectedEntry.word.toLowerCase())}
+                onToggleStar={handleToggleStar}
+                onClose={() => setSelectedEntry(null)}
+              />
+            )}
+          </div>
+        )}
       </main>
+
+      {/* Mobile Slide-over Composer Drawer */}
+      {composerMobileOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-start bg-black/30 backdrop-blur-[1px] no-print"
+          onClick={() => setComposerMobileOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-lg flex-col bg-[var(--bg-paper)] border-r border-[var(--line)] shadow-2xl animate-slide-in-left"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--line)] px-6 py-4 bg-white">
+              <h2 className="text-base font-bold text-[var(--ink)]">
+                更换词表 / 重新生成
+              </h2>
+              <button
+                type="button"
+                onClick={() => setComposerMobileOpen(false)}
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink)] cursor-pointer"
+                aria-label="关闭"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6">
+              {renderComposerForm(true)}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals & Drawers */}
       <SettingsModal
@@ -1068,6 +1270,7 @@ export function App() {
         starredWords={starredWords}
         onClose={() => setHistoryOpen(false)}
         onSelectLesson={(item) => {
+          handleStopReadAloud()
           setLesson(item)
           setViewMode('read')
           setSelectedEntry(null)
@@ -1083,7 +1286,13 @@ export function App() {
         onAddStarredToInput={(words) => {
           const merged = parseWordInput(`${wordText}, ${words.join(', ')}`)
           setWordText(merged.join(', '))
-          setComposerOpen(true)
+          if (lesson) {
+            if (window.innerWidth >= 1024) {
+              setComposerHovered(true)
+            } else {
+              setComposerMobileOpen(true)
+            }
+          }
         }}
         onImportData={handleImportData}
       />

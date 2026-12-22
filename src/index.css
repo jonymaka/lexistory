@@ -1,20 +1,20 @@
 @import "tailwindcss";
 
 :root {
-  --bg-desk: #f3ede2;
-  --bg-paper: #fcfaf4;
-  --bg-paper-soft: #f7f2e8;
-  --ink: #1f2421;
-  --ink-soft: #59554c;
-  --ink-muted: #847e73;
-  --line: #e2d9c8;
-  --line-strong: #cfc3ae;
-  --forest: #245446;
-  --forest-hover: #1b4136;
-  --forest-soft: #e6f0ec;
+  --bg-desk: #f6f4ee;
+  --bg-paper: #fdfcf8;
+  --bg-paper-soft: #f5f2ea;
+  --ink: #161b18;
+  --ink-soft: #4e534e;
+  --ink-muted: #7b807a;
+  --line: #e6e1d5;
+  --line-strong: #d0c9ba;
+  --forest: #1e5242;
+  --forest-hover: #153e31;
+  --forest-soft: #e7f2ee;
   --amber: #c96a2b;
-  --amber-soft: #fbeee2;
-  --amber-border: #ecc19c;
+  --amber-soft: #fdf0e4;
+  --amber-border: #edc4a1;
   --danger: #b43e3e;
   --danger-soft: #fceaea;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
@@ -35,12 +35,7 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   color: var(--ink);
-  background-color: var(--bg-desk);
-  background-image:
-    radial-gradient(rgba(36, 84, 70, 0.045) 1px, transparent 1px),
-    radial-gradient(rgba(201, 106, 43, 0.04) 1px, transparent 1px);
-  background-size: 26px 26px;
-  background-position: 0 0, 13px 13px;
+  background-color: var(--bg-paper);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -49,29 +44,48 @@ body {
 }
 
 .paper-sheet {
-  background: var(--bg-paper);
+  background: #ffffff;
   border: 1px solid var(--line);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.85) inset,
-    0 12px 32px -18px rgba(31, 36, 33, 0.18),
-    0 2px 6px rgba(31, 36, 33, 0.04);
+    0 1px 2px rgba(22, 27, 24, 0.03),
+    0 12px 36px -22px rgba(22, 27, 24, 0.14);
 }
 
 .target-word-chip {
-  background: linear-gradient(to top, rgba(251, 238, 226, 0.95) 0%, rgba(251, 238, 226, 0.72) 55%, rgba(251, 238, 226, 0.15) 100%);
-  border-bottom: 2px solid var(--amber);
-  color: #8f4212;
-  padding: 0 3px;
-  border-radius: 4px 4px 0 0;
+  background: var(--amber-soft);
+  border-bottom: 2.5px solid var(--amber);
+  color: #923f0d;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 5px 5px 2px 2px;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .target-word-chip:hover,
 .target-word-chip[data-active="true"] {
   background: var(--amber);
-  color: #fff;
-  border-bottom-color: #8f4212;
+  color: #ffffff;
+  border-bottom-color: #923f0d;
+}
+
+.target-word-chip[data-reading="true"] {
+  background: #f59e0b;
+  color: #ffffff;
+  border-bottom-color: #b45309;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+}
+
+.reading-word {
+  border-radius: 5px;
+  padding: 0 1px;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.reading-word-active {
+  background: #fde68a;
+  color: #78350f;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
 }
 
 @media print {
@@ -110,8 +124,17 @@ body {
   .target-word-chip {
     background: none !important;
     color: #000000 !important;
-    border-bottom: 1.5px solid #444 !important;
+    border-bottom: none !important;
+    text-decoration: none !important;
     font-weight: 600;
+    padding: 0 1px;
+    box-shadow: none !important;
+  }
+
+  .reading-word-active {
+    background: none !important;
+    color: #000000 !important;
+    box-shadow: none !important;
   }
 }
 
@@ -122,7 +145,7 @@ body {
 @keyframes fadeInUp {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -131,5 +154,35 @@ body {
 }
 
 .animate-fade-in-up {
-  animation: fadeInUp 260ms ease-out both;
+  animation: fadeInUp 220ms ease-out both;
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-slide-in-right {
+  animation: slideInRight 200ms ease-out both;
+}
+
+@keyframes slideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-slide-in-left {
+  animation: slideInLeft 200ms ease-out both;
 }

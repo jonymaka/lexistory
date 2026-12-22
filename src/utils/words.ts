@@ -86,6 +86,60 @@ export function tokenizeParagraph(text: string, entries: WordEntry[]): TextSegme
   return segments
 }
 
+export interface ReadingWordToken {
+  type: 'space' | 'word'
+  value: string
+  /** 0-based index among non-whitespace tokens in this paragraph (matches Kokoro / Edge timings) */
+  wordIndex?: number
+  entry?: WordEntry
+}
+
+/**
+ * Splits a paragraph into exact whitespace-separated word tokens aligned 1:1 with
+ * Kokoro / Microsoft Edge word timestamp indices, while annotating tokens that
+ * match target `WordEntry` items.
+ */
+export function tokenizeParagraphForReading(
+  text: string,
+  entries: WordEntry[],
+): ReadingWordToken[] {
+  const formToEntry = new Map<string, WordEntry>()
+  for (const entry of entries) {
+    if (entry.usedForm?.trim()) {
+      formToEntry.set(entry.usedForm.trim().toLowerCase(), entry)
+    }
+    if (entry.word?.trim()) {
+      formToEntry.set(entry.word.trim().toLowerCase(), entry)
+    }
+  }
+
+  const tokens: ReadingWordToken[] = []
+  const parts = text.split(/(\s+)/)
+  let wordIndex = 0
+
+  for (const part of parts) {
+    if (!part) continue
+    if (/^\s+$/.test(part)) {
+      tokens.push({ type: 'space', value: part })
+      continue
+    }
+    const normalized = part
+      .normalize('NFKC')
+      .replace(/^[^\p{L}\p{N}'’-]+|[^\p{L}\p{N}'’-]+$/gu, '')
+      .toLowerCase()
+    const entry = normalized ? formToEntry.get(normalized) : undefined
+    tokens.push({
+      type: 'word',
+      value: part,
+      wordIndex,
+      entry,
+    })
+    wordIndex += 1
+  }
+
+  return tokens
+}
+
 export function countEnglishWords(paragraphs: { en: string }[]): number {
   return paragraphs
     .map((p) => p.en)

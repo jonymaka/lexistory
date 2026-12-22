@@ -8,6 +8,17 @@ export type TransportMode = 'proxy' | 'direct'
 
 export type TtsEngineId = 'browser' | 'microsoft' | 'google'
 
+export type SpeechRate = 0.8 | 1.0 | 1.2
+
+export type AudioPlaybackSource = 'microsoft' | 'google' | 'browser'
+
+export interface AudioWordTiming {
+  word: string
+  index: number
+  start: number
+  end: number
+}
+
 export interface TtsConfig {
   engine: TtsEngineId
   voice: string

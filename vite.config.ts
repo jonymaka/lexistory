@@ -96,11 +96,12 @@ function llmProxyPlugin(): Plugin {
         }
 
         try {
-          const { engine, text, voice, rate } = (await readJsonBody(req)) as {
+          const { engine, text, voice, rate, withTimestamps } = (await readJsonBody(req)) as {
             engine?: 'microsoft' | 'google'
             text?: string
             voice?: string
             rate?: number
+            withTimestamps?: boolean
           }
 
           const cleanText = (text ?? '').trim()
@@ -120,6 +121,15 @@ function llmProxyPlugin(): Plugin {
             })
             const buffers = results.map((item) => Buffer.from(item.base64, 'base64'))
             const audioBuffer = Buffer.concat(buffers)
+            if (withTimestamps) {
+              sendJson(res, 200, {
+                engine: 'google',
+                audioBase64: audioBuffer.toString('base64'),
+                mimeType: 'audio/mpeg',
+                words: [],
+              })
+              return
+            }
             res.statusCode = 200
             res.setHeader('Content-Type', 'audio/mpeg')
             res.setHeader('Cache-Control', 'public, max-age=3600')
@@ -130,11 +140,25 @@ function llmProxyPlugin(): Plugin {
           // Default: Microsoft Edge Free Neural TTS
           const msVoice = voice && voice.startsWith('en-') ? voice : 'en-US-AriaNeural'
           const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 })
-          await tts.setMetadata(msVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+          await tts.setMetadata(
+            msVoice,
+            OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
+            withTimestamps ? { wordBoundaryEnabled: true } : undefined,
+          )
 
-          const numericRate = typeof rate === 'number' ? rate : 0.95
-          const { audioStream } = tts.toStream(cleanText, { rate: numericRate })
+          const numericRate = typeof rate === 'number' ? rate : 1.0
+          const { audioStream, metadataStream } = tts.toStream(cleanText, { rate: numericRate })
           const audioChunks: Buffer[] = []
+          const metaMessages: string[] = []
+
+          if (metadataStream) {
+            metadataStream.on('data', (chunk: Buffer) => {
+              metaMessages.push(chunk.toString('utf-8'))
+            })
+            metadataStream.on('error', () => {
+              /* ignore metadata errors so audio can still succeed */
+            })
+          }
 
           await new Promise<void>((resolve, reject) => {
             audioStream.on('data', (chunk: Buffer) => audioChunks.push(Buffer.from(chunk)))
@@ -142,11 +166,81 @@ function llmProxyPlugin(): Plugin {
             audioStream.on('error', (err: Error) => reject(err))
           })
 
+          metadataStream?.removeAllListeners('data')
           tts.close()
 
           const audioBuffer = Buffer.concat(audioChunks)
           if (!audioBuffer.length) {
             sendJson(res, 502, { error: 'Empty audio returned from Microsoft TTS' })
+            return
+          }
+
+          if (withTimestamps) {
+            // Map Edge WordBoundary offsets (100ns ticks) to whitespace-separated word spans
+            const spans = Array.from(cleanText.matchAll(/\S+/g)).map((m, idx) => ({
+              word: m[0],
+              index: idx,
+              startChar: m.index ?? 0,
+              endChar: (m.index ?? 0) + m[0].length,
+            }))
+            const events: Array<{ start: number; end: number; text: string }> = []
+            for (const msg of metaMessages) {
+              try {
+                const parsed = JSON.parse(msg) as {
+                  Metadata?: Array<{
+                    Type?: string
+                    Data?: { Offset?: number; Duration?: number; text?: { Text?: string } }
+                  }>
+                }
+                for (const item of parsed.Metadata ?? []) {
+                  if (item.Type === 'WordBoundary' && item.Data) {
+                    const offset = Number(item.Data.Offset ?? 0) / 1e7
+                    const duration = Number(item.Data.Duration ?? 0) / 1e7
+                    const wText = item.Data.text?.Text ?? ''
+                    if (
+                      Number.isFinite(offset) &&
+                      Number.isFinite(duration) &&
+                      duration > 0 &&
+                      wText
+                    ) {
+                      events.push({ start: offset, end: offset + duration, text: wText })
+                    }
+                  }
+                }
+              } catch {
+                /* Skip malformed metadata frames and continue. */
+              }
+            }
+
+            const words: Array<{ word: string; index: number; start: number; end: number }> = []
+            let cursor = 0
+            const lowerText = cleanText.toLowerCase()
+            for (const ev of events) {
+              const pos = lowerText.indexOf(ev.text.toLowerCase(), cursor)
+              if (pos < 0) continue
+              cursor = pos + ev.text.length
+              const span = spans.find((s) => pos < s.endChar && cursor > s.startChar)
+              if (!span) continue
+              const existing = words.find((w) => w.index === span.index)
+              if (existing) {
+                existing.start = Math.min(existing.start, ev.start)
+                existing.end = Math.max(existing.end, ev.end)
+              } else {
+                words.push({
+                  word: span.word,
+                  index: span.index,
+                  start: Number(ev.start.toFixed(3)),
+                  end: Number(ev.end.toFixed(3)),
+                })
+              }
+            }
+
+            sendJson(res, 200, {
+              engine: 'microsoft',
+              audioBase64: audioBuffer.toString('base64'),
+              mimeType: 'audio/mpeg',
+              words,
+            })
             return
           }
 
